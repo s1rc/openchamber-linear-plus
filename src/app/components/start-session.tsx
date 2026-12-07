@@ -95,8 +95,8 @@ export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetai
         {!plan
           ? "The session gets the issue's title, status, description and latest comments."
           : lead
-            ? "The first session in the worktree is the lead. It starts the plan as a session nested under it, with the issue's title, status, description and latest comments, the plan agent from Settings and the model above. When you click Start build, the lead starts the build the same way. The plan changes no files."
-            : "The plan session gets the issue's title, status, description and latest comments, and the plan agent from Settings, on the model above. It plans and stops: it changes no files. An empty first session also appears: the host needs it to make the worktree. Turn on the lead in Settings to use that session instead."}
+            ? "The first session in the worktree is the lead. It starts the plan as a session nested under it, with the issue's title, status, description and latest comments, repository scope and related plans, the plan agent from Settings and the model above. When you click Start build, the lead starts the build the same way. The plan changes no files."
+            : "The plan session gets the issue's title, status, description and latest comments, repository scope and related plans, and the plan agent from Settings, on the model above. It plans and stops: it changes no files. An empty first session also appears: the host needs it to make the worktree. Turn on the lead in Settings to use that session instead."}
       </div>
     </Modal>
   );

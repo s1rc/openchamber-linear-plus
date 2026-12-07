@@ -35,10 +35,14 @@ describe('issue rows in the @ menu', () => {
     expect(rows('nil-785').map((r) => r.id)).toEqual(['issue:NIL-785']);
   });
 
-  test('a typed key is the only row, upper-cased, and offered even when nothing holds it', () => {
+  test('a typed key is the only row, canonical, and offered even when nothing holds it', () => {
     expect(rows('nil-785')[0]).toMatchObject({ id: 'issue:NIL-785', title: 'NIL-785 Migrate gm-api' });
+    expect(rows('nil785')[0]).toMatchObject({ id: 'issue:NIL-785', title: 'NIL-785 Migrate gm-api' });
+    expect(rows('NIL785')[0]).toMatchObject({ id: 'issue:NIL-785', title: 'NIL-785 Migrate gm-api' });
     expect(rows('ENG-1')).toEqual([{ id: 'issue:ENG-1', title: 'ENG-1', subtitle: 'Issue \u00b7 not cached' }]);
+    expect(rows('eng1')).toEqual([{ id: 'issue:ENG-1', title: 'ENG-1', subtitle: 'Issue \u00b7 not cached' }]);
     expect(keyOf(' nil-784 ')).toBe('NIL-784');
+    expect(keyOf('nil784')).toBe('NIL-784');
     expect(keyOf('nil 784')).toBeNull();
   });
 
@@ -168,6 +172,7 @@ describe('service routes', () => {
   test('with a key, a typed key and words are searched in Linear, and a pick reads the issue fresh', async () => {
     const ctx = setup({ key: 'lin_api_x', gql: linear });
     expect((await ctx.call('/mentions/search', { query: 'nil-784', directory: null })).items[0]).toMatchObject({ id: 'issue:NIL-784', title: 'NIL-784 Fresh title', subtitle: 'Issue \u00b7 Todo' });
+    expect((await ctx.call('/mentions/search', { query: 'nil784', directory: null })).items[0]).toMatchObject({ id: 'issue:NIL-784', title: 'NIL-784 Fresh title', subtitle: 'Issue \u00b7 Todo' });
     expect((await ctx.call('/mentions/search', { query: 'devops', directory: null })).items.map((i: { id: string }) => i.id)).toEqual(['issue:NIL-820']);
     const text = (await ctx.call('/mentions/resolve', { id: 'issue:NIL-784' })).text as string;
     expect(text).toContain('NIL-784: Fresh title');

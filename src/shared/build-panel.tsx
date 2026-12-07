@@ -15,6 +15,7 @@ import { ISSUE_DETAIL } from './queries.ts';
 import { startBuildFor, writePlan } from './start-build.ts';
 import { openStartedSession } from './start-session.ts';
 import { getStartMoves, getStartState, setStartState } from './storage.ts';
+import { workflowLabel } from './workflow-fit.ts';
 import type { IssueDetail, IssueDetailResult } from './types.ts';
 
 const failureText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -132,6 +133,13 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
           title="The last reply is not a plan"
           body={'Ask the planning session: "Repeat the final plan in full, unchanged, as your last message. No question cards." Then reopen this. Writing or building from a chat answer would put the wrong text in the issue and the build.'}
           action={force ? undefined : { label: 'Use It Anyway', onClick: () => setForce(true) }}
+        />
+      )}
+      {preview?.workflow && (
+        <Banner
+          tone={preview.workflow.recommendation === 'lead' ? 'warning' : 'info'}
+          title={workflowLabel(preview.workflow)}
+          body={`${preview.workflow.reason}${preview.workflow.units.length ? ` Units: ${preview.workflow.units.slice(0, 5).join('; ')}${preview.workflow.units.length > 5 ? `; +${preview.workflow.units.length - 5} more` : ''}` : ''}`}
         />
       )}
       {preview?.earlier && <div class="sui-muted sui-small">The last reply in that session is not the plan, so this is the latest reply that was.</div>}

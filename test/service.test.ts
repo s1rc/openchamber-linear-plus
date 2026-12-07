@@ -205,14 +205,36 @@ describe('planPrompt', () => {
     expect(text).toContain('"build it"');
     expect(text).toContain('Open decisions');
     expect(text).toContain('Linear+ verifies repositories linked from those issues');
-    expect(planPrompt({ ...input, scale: 'Estimates: S = 2.' })).toContain('name that repository in its description');
+    expect(planPrompt({ ...input, scale: 'Estimates: S = 2.' })).toContain('Give every work item one target repository');
     expect(text).toContain('card = LinearIssue("ENG-5")');
     expect(text).toContain('```openui-lang\nroot = Stack([card])');
     expect(text).not.toMatch(/[\u2013\u2014\u2015]/);
   });
+  test('repository scope asks for one coordinating plan and confirmation of possible entries', () => {
+    const text = planPrompt({
+      ...input,
+      repositories: [
+        { name: 'gitlab.com/acme/argo', confirmed: true },
+        { name: 'gitlab.com/acme/api', confirmed: false },
+      ],
+    });
+    expect(text).toContain('gitlab.com/acme/argo (confirmed), gitlab.com/acme/api (possible)');
+    expect(text).toContain('Write one coordinating plan');
+    expect(text).toContain('execution order and dependencies');
+    expect(text).toContain('Ask the user to confirm or reject every possible repository');
+    expect(text).toContain('Do not assume Linear+ will start builds in the other repositories');
+  });
+  test('every plan carries evidence for the workflow fit check', () => {
+    const text = planPrompt(input);
+    expect(text).toContain('A workflow fits only at least 3 similar, independent, bounded units');
+    expect(text).toContain('A large issue, a strict sequence, or a multi-repository migration alone does not fit');
+    expect(text).toContain('```linear-workflow');
+    expect(text).toContain('"sameFolder":true');
+    expect(text).toContain('Linear+ applies the rule');
+  });
   test('no title, no branch, no context still reads, and a huge context is cut', () => {
     expect(planPrompt({ ...input, issueTitle: null, branch: null, context: '' })).toContain('Plan the work for Linear issue ENG-5. Do not change any files yet.');
-    expect(planPrompt({ ...input, context: 'x'.repeat(100_000) }).length).toBeLessThan(22_500);
+    expect(planPrompt({ ...input, context: 'x'.repeat(100_000) }).length).toBeLessThan(24_000);
   });
   test('the agent falls back to the one asked for', () => {
     expect(cleanAgent('', 'plan')).toBe('plan');
@@ -294,6 +316,24 @@ describe('handoffPrompt', () => {
     expect(text).toContain('Build the plan below for Linear issue ENG-123.');
     expect(text).toContain('Work in /wt/eng-123.');
     expect(text).not.toContain('The plan came from');
+  });
+  test('a fitting plan uses a checked workflow with the build session model and no acceptance config', () => {
+    const text = handoffPrompt({
+      ...input,
+      workflow: { recommendation: 'workflow', reason: 'Three independent units.', units: ['Web', 'Mobile', 'Fixtures'] },
+    });
+    expect(text).toContain('Use the openchamber_workflow tool for implementation');
+    expect(text).toContain('"Web", "Mobile", "Fixtures"');
+    expect(text).toContain('Call workflow.check first, then workflow.run');
+    expect(text).toContain('Omit agent and model');
+    expect(text).toContain('Do not add a separate acceptance model');
+    expect(text).toContain('If the Workflow tool is unavailable or disabled');
+  });
+  test('cross-repository work does not pretend workflow agents can change folders', () => {
+    const text = handoffPrompt({ ...input, workflow: { recommendation: 'lead', reason: 'Three repositories.', units: ['API', 'Helm', 'Argo'] } });
+    expect(text).toContain('Do not use Workflow for this build');
+    expect(text).toContain('workflow agents inherit this session\'s folder');
+    expect(text).toContain('Work only in the current repository');
   });
   test('a huge plan is cut, and the prompt stays under the host limit', () => {
     const text = handoffPrompt({ ...input, plan: 'p'.repeat(PLAN_LIMIT * 2) });

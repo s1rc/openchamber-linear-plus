@@ -194,6 +194,13 @@ workspace[issuesKey(all(OPEN, all(MY_FILTERS.assigned, engScope)))] = ok({ issue
 workspace[issuesKey(all(OPEN, MY_FILTERS.assigned))] = ok({ issues: page(mine) });
 workspace[issuesKey(all(OPEN, scopeFilter([], ['p-checkout'])))] = ok({ issues: page(engIssues.filter((i) => i.project?.id === 'p-checkout')) });
 workspace[key(Q.ISSUE_DETAIL, { id: 'ENG-11' })] = ok({ issue: detail });
+// Planning scope: one direct repository, plus a possible repository and downstream plan found by search.
+workspace[key(Q.ISSUES_BY_KEYS, { filter: keysFilter(['ENG-12', 'ENG-13', 'ENG-90', 'ENG-14', 'ENG-91']) })] = ok({ issues: { nodes: [] } });
+workspace[key(Q.SEARCH_DOCUMENTS, { term: 'ENG-11' })] = ok({ searchDocuments: { nodes: [{ id: 'doc-related', title: 'ENG-13 plan: Coordinate checkout and Argo', url: 'https://linear.app/acme/document/eng-13-plan', updatedAt: '2026-11-09T11:50:00Z' }] } });
+workspace[key(Q.DOCUMENT, { id: 'doc-related' })] = ok({ document: {
+  id: 'doc-related', title: 'ENG-13 plan: Coordinate checkout and Argo', url: 'https://linear.app/acme/document/eng-13-plan', updatedAt: '2026-11-09T11:50:00Z', creator: matt,
+  content: '# ENG-13 plan\n\n## Related repositories\n\n- `gitlab.com/acme/argo`\n\n## Dependencies\n\n- ENG-11 (blocker): batch the tax lookups first.',
+} });
 // Sub-issue progress: ENG-11 has 2 of 3 done, ENG-17 has 0 of 1.
 const childStates = (ids: string[]) => ok({ issues: page([
   ...(ids.includes('i-eng-11') ? [{ parent: { id: 'i-eng-11' }, state: { type: 'completed' } }, { parent: { id: 'i-eng-11' }, state: { type: 'completed' } }, { parent: { id: 'i-eng-11' }, state: { type: 'started' } }] : []),
@@ -518,6 +525,10 @@ workspace[key(Q.ISSUE_DETAIL, { id: 'ENG-14' })] = ok({ issue: {
   ...detail, ...engIssues[3], description: 'Deliveries that fail should retry with exponential backoff.', children: { nodes: [] }, comments: { nodes: [] }, links: { nodes: [] },
   relations: { nodes: [] }, inverseRelations: { nodes: [] }, history: { nodes: [] }, team: detail.team,
 } });
+workspace[key(Q.ISSUE_DETAIL, { id: 'ENG-12' })] = ok({ issue: {
+  ...detail, ...engIssues[1], description: 'Add idempotency keys.', children: { nodes: [] }, comments: { nodes: [] }, links: { nodes: [] },
+  relations: { nodes: [] }, inverseRelations: { nodes: [] }, history: { nodes: [] }, team: detail.team,
+} });
 const eng13Detail = {
   ...detail, ...engIssues[2], description: 'Show the cards the customer used before first.', children: { nodes: [] }, comments: { nodes: [] }, links: { nodes: [] },
   documents: { nodes: [{ id: 'doc-long', title: 'ENG-13 full plan', url: 'https://linear.app/acme/document/eng-13-full-plan', updatedAt: '2026-11-09T11:50:00Z' }] },
@@ -541,6 +552,7 @@ const longHandoff = {
 service['GET /handoffs?directory=/work/engineering-api '] = { status: 200, body: JSON.stringify({ handoffs: [handoff, otherHandoff, longHandoff] }) };
 service[`POST /handoffs ${JSON.stringify({ id: handoff.id, action: 'dismiss' })}`] = { status: 200, body: JSON.stringify({ ok: true }) };
 service['POST /snapshot *'] = { status: 200, body: JSON.stringify({ ok: true, mapped: true }) };
+service['POST /plan *'] = { status: 200, body: JSON.stringify({ ok: true, sessionId: 'ses_child_plan', directory: '/work/engineering-api-wt' }) };
 service['PUT /config *'] = { status: 200, body: JSON.stringify({ hasKey: false, directories: {} }) };
 const CHOICES = {
   ok: true,
@@ -576,7 +588,7 @@ service[`POST /handoff ${JSON.stringify({ mode: 'preview', sessionId: handoff.se
   status: 200, body: JSON.stringify({ ok: true, plan: PLAN_TEXT, postPlan: false }),
 };
 service[`POST /handoff ${JSON.stringify({ mode: 'preview', sessionId: handoff.sessionId, sessionDirectory: handoff.sessionDirectory, identifier: 'ENG-13', planText: PLAN_TEXT })}`] = {
-  status: 200, body: JSON.stringify({ ok: true, plan: PLAN_TEXT, postPlan: false, earlier: true, isPlan: true }),
+  status: 200, body: JSON.stringify({ ok: true, plan: PLAN_TEXT, postPlan: false, earlier: true, isPlan: true, workflow: { recommendation: 'workflow', reason: 'Three independent card changes.', units: ['Sort saved cards', 'Update mobile order', 'Add regression fixtures'] } }),
 };
 service[`POST /handoff ${JSON.stringify({ mode: 'preview', sessionId: handoff.sessionId, sessionDirectory: handoff.sessionDirectory, identifier: 'ENG-11' })}`] = {
   status: 200, body: JSON.stringify({ ok: true, plan: PLAN_TEXT, postPlan: false }),
@@ -594,6 +606,14 @@ service[`POST /handoff ${JSON.stringify({ sessionId: 'ses_post', sessionDirector
 service['GET /plans?sessionId=ses_plan '] = { status: 200, body: JSON.stringify({ sessions: [] }) };
 service['GET /plans?identifier=ENG-13 '] = { status: 200, body: JSON.stringify({ sessions: [] }) };
 service['GET /plans?identifier=ENG-11 '] = { status: 200, body: JSON.stringify({ sessions: [] }) };
+// A known session without a plan-like reply does not make ENG-14 look planned.
+service['GET /plans?identifier=ENG-14 '] = { status: 200, body: JSON.stringify({ sessions: [{ sessionId: 'ses_chat', sessionDirectory: '/work/engineering-api', title: 'ENG-14 investigation', createdAt: 1 }] }) };
+service[`POST /handoff ${JSON.stringify({ mode: 'preview', sessionId: 'ses_chat', sessionDirectory: '/work/engineering-api', identifier: 'ENG-14' })}`] = {
+  status: 200, body: JSON.stringify({ ok: true, plan: 'I found the webhook handler.', postPlan: false, isPlan: false }),
+};
+service[`POST /handoff ${JSON.stringify({ mode: 'preview', sessionId: 'ses_cross', sessionDirectory: '/work/other-argo', identifier: 'ENG-11' })}`] = {
+  status: 200, body: JSON.stringify({ ok: true, plan: PLAN_TEXT, postPlan: false, isPlan: true }),
+};
 const WITH_PLAN = withPlan(eng13Detail.description, PLAN_TEXT)!;
 workspace[update('i-eng-13', { description: WITH_PLAN })] = updated({ ...engIssues[2]!, description: WITH_PLAN } as never);
 
@@ -621,11 +641,11 @@ workspace[update('i-eng-13', { description: LONG_POST })] = updated({ ...engIssu
 const handoffPost = { ...handoff, directory: '/work/checkout', id: 'ses_post:ENG-13', sessionId: 'ses_post', postPlan: true };
 service['GET /handoffs?directory=/work/checkout '] = { status: 200, body: JSON.stringify({ handoffs: [handoffPost] }) };
 
-// Phase 12, item 6: a finished plan for ENG-16 with an estimate and one split-out issue, written by the Work Status
-// frame with no click. A separate replay file, so the earlier shots keep their quiet service. Fake data only.
+// A finished plan for ENG-16 with an estimate and one child work item, reviewed and created from Work Status.
+// A separate replay file, so the earlier shots keep their quiet service. Fake data only.
 const extrasPending = {
   sessionId: 'ses_plan16', identifier: 'ENG-16', directory: '/work/engineering-api', sessionTitle: 'ENG-16 plan',
-  extras: { estimate: 2.6, issues: [{ title: 'Add refund screenshots', description: 'Screens for each refund step.', estimate: 1 }] },
+  extras: { estimate: 2.6, issues: [{ title: 'Add refund screenshots', description: 'Screens for each refund step.', relationship: 'child' as const, repository: 'gitlab.com/acme/checkout', acceptance: 'Each refund step has a screenshot.', estimate: 1 }] },
   state: 'pending', at: Date.parse('2026-11-09T11:40:00Z'),
 };
 const eng16 = engIssues.find((i) => i.identifier === 'ENG-16')!;
@@ -633,14 +653,14 @@ const extraIssue = { ...issue('Add refund screenshots', 'Backlog', { priority: 0
 const extrasWorkspace = { ...workspace };
 const extrasService = { ...service };
 extrasService['GET /handoffs?directory=/work/engineering-api '] = { status: 200, body: JSON.stringify({ handoffs: [], extras: [extrasPending] }) };
+extrasService[`POST /handoffs ${JSON.stringify({ sessionId: 'ses_plan16', action: 'update-extras', issues: extrasPending.extras.issues })}`] = { status: 200, body: JSON.stringify({ ok: true, state: extrasPending }) };
 extrasService[`POST /handoffs ${JSON.stringify({ sessionId: 'ses_plan16', action: 'claim-extras' })}`] = { status: 200, body: JSON.stringify({ ok: true, claimed: true, state: { ...extrasPending, state: 'claimed', claimedAt: 1 } }) };
 extrasService[`POST /handoffs ${JSON.stringify({ sessionId: 'ses_plan16', action: 'extras-done', estimateDone: true, estimateSet: 3, created: ['ENG-40'] })}`] = { status: 200, body: JSON.stringify({ ok: true, state: { ...extrasPending, state: 'done', estimateDone: true, estimateSet: 3, created: ['ENG-40'] } }) };
 extrasWorkspace[key(Q.ISSUE_DETAIL, { id: 'ENG-16' })] = ok({ issue: {
   ...detail, ...eng16, description: 'Write down how refunds work.', children: { nodes: [] }, comments: { nodes: [] }, links: { nodes: [] }, relations: { nodes: [] }, inverseRelations: { nodes: [] }, history: { nodes: [] }, team: detail.team,
 } });
 extrasWorkspace[update('i-eng-16', { estimate: 3 })] = updated({ ...eng16, estimate: 3 } as never);
-extrasWorkspace[key(Q.ISSUE_CREATE, { input: { teamId: 't-eng', title: 'Add refund screenshots', description: extraDescription(extrasPending.extras.issues[0]!, 'ENG-16', 'ENG-16 plan'), estimate: 1 } })] = ok({ issueCreate: { success: true, issue: extraIssue } });
-extrasWorkspace[key(Q.ISSUE_RELATION_CREATE, { input: { issueId: 'i-eng-40', relatedIssueId: 'i-eng-16', type: 'related' } })] = ok({ issueRelationCreate: { success: true } });
+extrasWorkspace[key(Q.ISSUE_CREATE, { input: { teamId: 't-eng', title: 'Add refund screenshots', description: extraDescription(extrasPending.extras.issues[0]!, 'ENG-16', 'ENG-16 plan'), stateId: 't-eng-backlog', parentId: 'i-eng-16', estimate: 1 } })] = ok({ issueCreate: { success: true, issue: extraIssue } });
 await Bun.write('harness/fixtures/plan-extras.json', JSON.stringify({ service: extrasService, request: extrasWorkspace }, null, 1));
 
 await Bun.write('harness/fixtures/drafts.json', JSON.stringify(MODEL_ANSWERS, null, 1));

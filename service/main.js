@@ -295,6 +295,32 @@ var DESCRIPTION_MAX = 8000;
 var BLOCK = new RegExp("```" + EXTRAS_FENCE + "[^\\n]*\\n([\\s\\S]*?)```", "g");
 var number = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1000 ? value : null;
 var oneLine = (value, max) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
+var relationship = (value) => value === "child" || value === "blocks" || value === "blockedBy" ? value : "related";
+var parseExtraIssues = (value) => {
+  const issues = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    if (typeof item !== "object" || item === null)
+      continue;
+    const entry = item;
+    const title = oneLine(entry.title, TITLE_MAX);
+    if (!title)
+      continue;
+    const description = typeof entry.description === "string" ? entry.description.trim().slice(0, DESCRIPTION_MAX) : "";
+    const repository = oneLine(entry.repository, 300);
+    const acceptance = typeof entry.acceptance === "string" ? entry.acceptance.trim().slice(0, 4000) : "";
+    issues.push({
+      title,
+      description,
+      estimate: number(entry.estimate),
+      ...entry.relationship !== undefined ? { relationship: relationship(entry.relationship) } : {},
+      ...repository ? { repository } : {},
+      ...acceptance ? { acceptance } : {}
+    });
+    if (issues.length >= EXTRA_ISSUES_MAX)
+      break;
+  }
+  return issues;
+};
 var parsePlanExtras = (reply) => {
   const blocks = [...reply.matchAll(BLOCK)];
   const body = blocks.at(-1)?.[1];
@@ -309,19 +335,7 @@ var parsePlanExtras = (reply) => {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw))
     return null;
   const record = raw;
-  const issues = [];
-  for (const item of Array.isArray(record.issues) ? record.issues : []) {
-    if (typeof item !== "object" || item === null)
-      continue;
-    const entry = item;
-    const title = oneLine(entry.title, TITLE_MAX);
-    if (!title)
-      continue;
-    const description = typeof entry.description === "string" ? entry.description.trim().slice(0, DESCRIPTION_MAX) : "";
-    issues.push({ title, description, estimate: number(entry.estimate) });
-    if (issues.length >= EXTRA_ISSUES_MAX)
-      break;
-  }
+  const issues = parseExtraIssues(record.issues);
   const estimate = number(record.estimate);
   return estimate === null && issues.length === 0 ? null : { estimate, issues };
 };
@@ -329,6 +343,48 @@ var withoutExtras = (text) => text.replace(BLOCK, "").replace(/\n{3,}/g, `
 
 `).trim();
 var CLAIM_STALE_MS = 2 * 60000;
+
+// src/shared/workflow-fit.ts
+var WORKFLOW_FENCE = "linear-workflow";
+var BLOCK2 = new RegExp("```" + WORKFLOW_FENCE + "[^\\n]*\\n([\\s\\S]*?)```", "g");
+var oneLine2 = (value, max) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
+var defaultReason = (recommendation) => {
+  if (recommendation === "workflow")
+    return "The plan has at least three similar, independent units in one checkout.";
+  if (recommendation === "lead")
+    return "The work crosses repository or permission boundaries, so separate lead sessions fit better.";
+  return "The work is too small, sequential, or varied to benefit from a workflow.";
+};
+var assessWorkflow = (evidence) => {
+  const recommendation = evidence.multiRepo || !evidence.sameFolder ? "lead" : evidence.units.length >= 3 && evidence.independent && evidence.similar ? "workflow" : "single";
+  return { recommendation, reason: evidence.reason || defaultReason(recommendation), units: evidence.units };
+};
+var parseWorkflowAssessment = (text) => {
+  const body = [...text.matchAll(BLOCK2)].at(-1)?.[1];
+  if (body === undefined)
+    return null;
+  let raw;
+  try {
+    raw = JSON.parse(body.trim());
+  } catch {
+    return null;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return null;
+  const record = raw;
+  const units = (Array.isArray(record.units) ? record.units : []).map((unit) => oneLine2(unit, 180)).filter(Boolean).slice(0, 12);
+  return assessWorkflow({
+    units,
+    independent: record.independent === true,
+    similar: record.similar === true,
+    sameFolder: record.sameFolder === true,
+    multiRepo: record.multiRepo === true,
+    reason: oneLine2(record.reason, 300)
+  });
+};
+var withoutWorkflowAssessment = (text) => text.replace(BLOCK2, "").replace(/\n{3,}/g, `
+
+`).trim();
 
 // src/service/directories.ts
 import path from "node:path";
@@ -442,7 +498,7 @@ var looksLikePlan = (reply) => {
   return structure >= 4 && /\bplan\b/i.test(text);
 };
 var handoffId = (sessionId, identifier) => `${sessionId}:${identifier}`;
-var withoutBlocks = (reply) => withoutExtras(reply.replace(/```openui-lang[\s\S]*?```/g, "")).replace(/\n{3,}/g, `
+var withoutBlocks = (reply) => withoutWorkflowAssessment(withoutExtras(reply.replace(/```openui-lang[\s\S]*?```/g, ""))).replace(/\n{3,}/g, `
 
 `).trim();
 var PLANS_KEPT = 10;
@@ -464,7 +520,16 @@ var handoffPrompt = (input) => {
     where.push(`The plan split these parts into separate Linear issues; leave them out of this build: ${split.map((t) => `"${t.replace(/\s+/g, " ").trim().slice(0, 160)}"`).join(", ")}.`);
   }
   const finish = input.review && input.review.mode !== "off" ? reviewSteps(input.review.mode, input.identifier, input.review.reviewers) : ["Implement this plan now. Follow its steps in order, run the project's tests, and report what changed."];
-  return [head, "", ...where, "", "Plan:", "---", body, "---", "", ...finish].join(`
+  const execution = input.workflow?.recommendation === "workflow" ? [
+    `The plan has ${input.workflow.units.length} similar, independent units in this checkout. Use the openchamber_workflow tool for implementation: ${input.workflow.units.map((unit) => JSON.stringify(unit)).join(", ")}.`,
+    "Write one agent task per unit, with the relevant plan steps and a required report of changes and tests. Use parallel only for independent units and preserve every dependency in the plan. Omit agent and model so each workflow agent inherits this build session's settings. Do not add a separate acceptance model.",
+    "Call workflow.check first, then workflow.run with the checked script. Show the workflow plan and models and wait for the user's approval when OpenChamber asks. If the Workflow tool is unavailable or disabled, say so and build the plan directly instead. When the run reports back, inspect the resulting changes and run the cross-unit checks before finishing.",
+    ""
+  ] : input.workflow?.recommendation === "lead" ? [
+    "The plan crosses repository or permission boundaries. Do not use Workflow for this build: workflow agents inherit this session's folder. Work only in the current repository and leave work assigned to separate issues or repositories out of this build.",
+    ""
+  ] : [];
+  return [head, "", ...where, "", "Plan:", "---", body, "---", "", ...execution, ...finish].join(`
 `);
 };
 var reviewerNames = (reviewers) => {
@@ -516,15 +581,24 @@ var extrasLines = (identifier, scale) => {
   return [
     `Size the work. ${text} Size by the effort for a coding agent like you (reading, changing and testing the code, and the review rounds), not by a person's days. Give one estimate for ${identifier} as planned, and one for each split-out issue.`,
     "",
-    `If part of the work is better done as a separate issue (it can ship on its own, or it belongs to another area), leave it out of the plan and list it instead. Each one becomes a separate Linear issue in the same team and project, related to ${identifier}. If split-out work belongs to another repository, name that repository in its description. Do not create issues or change estimates yourself: the Linear+ extension does it when this plan finishes. Most plans split nothing.`,
+    `If part of the work needs a separate issue, leave it out of the parent plan and list it instead. Choose its relationship: child when the parent's acceptance criteria require it, including repository-specific implementation; blocks or blockedBy for a dependency outside the parent's own delivery; related only for independent follow-up work. Give every work item one target repository and its own acceptance criteria. Do not create issues or change estimates yourself: Linear+ shows the proposals for review and creates them only when the user clicks Create Work Items. Most plans split nothing.`,
     "",
-    `Put this block just before the closing card, once, with valid JSON (an empty list when nothing is split out):`,
+    `Put this block after the plan, once, with valid JSON (an empty list when nothing is split out):`,
     "```" + EXTRAS_FENCE,
-    '{"estimate": 3, "issues": [{"title": "Short title", "description": "What it is and why, in markdown", "estimate": 2}]}',
+    '{"estimate": 3, "issues": [{"title": "Short title", "description": "What it is and why, in markdown", "relationship": "child", "repository": "gitlab.com/group/repository", "acceptance": "What must be true when this child is done", "estimate": 2}]}',
     "```",
     ""
   ];
 };
+var workflowLines = () => [
+  "Assess how the build should run. A workflow fits only at least 3 similar, independent, bounded units that can run in this checkout and each return a clear result. Independent means no unit needs another unit's uncommitted output. Similar means the same kind of task and result, not merely several unrelated child issues. A large issue, a strict sequence, or a multi-repository migration alone does not fit.",
+  "Set multiRepo when the work needs another repository, and sameFolder false when any unit needs another checkout or permission boundary. Linear+ applies the rule: multi-repository or cross-folder work uses lead sessions; fewer than 3 suitable units, dependent units, or dissimilar units use a single build.",
+  "Put this evidence block after the plan and any linear-plan block, once, with valid JSON. Name the candidate units, or use an empty list when there are none:",
+  "```" + WORKFLOW_FENCE,
+  '{"units":["First bounded unit","Second bounded unit","Third bounded unit"],"independent":true,"similar":true,"sameFolder":true,"multiRepo":false,"reason":"Why this execution shape fits"}',
+  "```",
+  ""
+];
 var planPrompt = (input) => {
   const context = input.context.trim().slice(0, 20000);
   return [
@@ -539,11 +613,18 @@ var planPrompt = (input) => {
     "",
     "Read the code you need, then write a plan: what to change and where, in order, how to test it, and the risks.",
     "",
+    ...input.repositories?.length ? [
+      `Repository scope: ${input.repositories.map((repo) => `${repo.name} (${repo.confirmed ? "confirmed" : "possible"})`).join(", ")}.`,
+      "Write one coordinating plan for this scope. For every repository, name the target directory or files, the exact changes, execution order and dependencies, validation and rollback, and whether an MR is expected. Keep shared coordination and cross-repository checks separate from the repository sections.",
+      "Possible repositories are leads, not settled scope. Ask the user to confirm or reject every possible repository that affects the plan before finishing. Do not assume Linear+ will start builds in the other repositories; name any separate issues the work needs.",
+      ""
+    ] : [],
     "For every sub-issue, blocking issue, related issue, or other issue the plan depends on, include its Linear identifier. If its work belongs to another repository, name that repository too. Linear+ verifies repositories linked from those issues and records them in the written plan and build handoff.",
     "",
     input.child ? "Interview the user before writing the plan whenever a meaningful choice is not fully settled by the issue or code. Ask about architecture, behavior, rollout, security and external setup choices, even when you have a recommendation. Present the recommendation with the question, but never treat it as the user's answer. Write one question or a small related set as a normal message (question tools reach nobody here), then wait for the answer to come back as a message before continuing. When the interview is done, write the complete plan as a normal message." : "Interview me before writing the plan whenever a meaningful choice is not fully settled by the issue or code. Ask about architecture, behavior, rollout, security and external setup choices, even when you have a recommendation. Present the recommendation with the question, but never treat it as my answer. Ask one question or a small related set at a time, then wait for my answer before continuing. When the interview is done, write the complete plan as a normal message.",
     "",
     ...extrasLines(input.identifier, input.scale),
+    ...workflowLines(),
     'This session only plans. A separate build session, started from the Linear+ extension, will build the plan. So the plan must be your last message, with no question card or form left open, and you must not end with a "go", "build it" or "switch agent" card or offer to build. Do not ask which agent to use. "Open decisions" is only for a genuine unknown that remains after the interview, not for a choice you could have asked about. Never leave a recommendation there as though the user had accepted it. Each genuine unknown needs your recommendation and why it cannot be settled now. If your draft contains an unasked choice under "Open decisions", stop and ask about it instead of sending the plan.',
     "",
     "End that final message with this block, exactly, so the Linear card with the Start build button appears under the plan (it is only a display, not a question):",
@@ -1610,8 +1691,11 @@ var docRowId = (id) => `doc:${id}`;
 var issueRowId = (identifier) => `issue:${identifier}`;
 var ISSUE_ROWS_MAX = 12;
 var EMPTY_ISSUES = 6;
-var KEY3 = /^[A-Za-z][A-Za-z0-9]{0,6}-\d{1,9}$/;
-var keyOf = (query) => KEY3.test(query.trim()) ? query.trim().toUpperCase() : null;
+var KEY3 = /^([A-Za-z][A-Za-z0-9]{0,6}?)-?(\d{1,9})$/;
+var keyOf = (query) => {
+  const match = KEY3.exec(query.trim());
+  return match ? `${match[1].toUpperCase()}-${match[2]}` : null;
+};
 var issueRow = (issue, note) => ({
   id: issueRowId(issue.identifier),
   title: clip2(issue.title ? `${issue.identifier} ${issue.title}` : issue.identifier),
@@ -2041,6 +2125,14 @@ var createApp = (deps) => {
     const current = handoffs.extras?.[sessionId];
     if (!current)
       return fail("No plan extras for that session.");
+    if (body.action === "update-extras") {
+      const reviewable = current.state === "pending" || current.state === "claimed" && now() - (current.claimedAt ?? 0) > CLAIM_STALE_MS;
+      if (!reviewable || (current.created?.length ?? 0) > 0)
+        return fail("Only unwritten work items can be reviewed.");
+      const next = { ...current, extras: { ...current.extras, issues: parseExtraIssues(body.issues) } };
+      keepExtras(next);
+      return { body: { ok: true, state: next } };
+    }
     if (body.action === "claim-extras") {
       const free = current.state === "pending" || current.state === "claimed" && now() - (current.claimedAt ?? 0) > CLAIM_STALE_MS;
       if (!free)
@@ -2089,14 +2181,15 @@ var createApp = (deps) => {
       return { error: "The planning session is waiting for your answer. Answer it first." };
     const { reply } = await host.sessions.lastReply(sessionId);
     const last = withoutBlocks(reply ?? "");
+    const workflow = handoffs.workflow?.[sessionId] ?? null;
     if (last && looksLikePlan(last))
-      return { plan: last, earlier: false, isPlan: true };
+      return { plan: last, earlier: false, isPlan: true, workflow };
     const kept = handoffs.plans?.[sessionId];
     if (kept && looksLikePlan(withoutBlocks(kept.text)))
-      return { plan: withoutBlocks(kept.text), earlier: true, isPlan: true };
+      return { plan: withoutBlocks(kept.text), earlier: true, isPlan: true, workflow };
     if (!last)
       return { error: "The planning session has no reply to build from." };
-    return { plan: last, earlier: false, isPlan: false };
+    return { plan: last, earlier: false, isPlan: false, workflow };
   };
   const startBuild = async (raw) => {
     const body = parse(raw);
@@ -2110,12 +2203,14 @@ var createApp = (deps) => {
       return fail("The planning session has no folder the service can start a build in.");
     const folder = mappedFor(sessionDirectory);
     const mapping = folder ? config.directories[folder] : undefined;
-    const selected = typeof body.planText === "string" && body.planText.trim() ? withoutBlocks(body.planText).slice(0, PLAN_LIMIT) : null;
-    const choose = (got) => selected && !("error" in got) ? { plan: selected, earlier: true, isPlan: looksLikePlan(selected) } : got;
+    const selectedText = typeof body.planText === "string" ? body.planText : "";
+    const selected = selectedText.trim() ? withoutBlocks(selectedText).slice(0, PLAN_LIMIT) : null;
+    const selectedWorkflow = selectedText ? parseWorkflowAssessment(selectedText) : null;
+    const choose = (got) => selected && !("error" in got) ? { plan: selected, earlier: true, isPlan: looksLikePlan(selected), workflow: selectedWorkflow ?? got.workflow } : got;
     if (body.mode === "preview") {
       try {
         const got = choose(await readPlan(sessionId));
-        return { body: "error" in got ? { ok: false, error: got.error } : { ok: true, plan: got.plan.slice(0, PLAN_LIMIT), postPlan: postPlanChoice(mapping, config.defaults), earlier: got.earlier, isPlan: got.isPlan, lead: handoffs.builds[sessionId]?.role === "lead" } };
+        return { body: "error" in got ? { ok: false, error: got.error } : { ok: true, plan: got.plan.slice(0, PLAN_LIMIT), postPlan: postPlanChoice(mapping, config.defaults), earlier: got.earlier, isPlan: got.isPlan, lead: handoffs.builds[sessionId]?.role === "lead", workflow: got.workflow } };
       } catch (error) {
         log(`plan preview failed: ${message(error)}`);
         return fail(message(error));
@@ -2138,7 +2233,8 @@ var createApp = (deps) => {
         planSessionTitle: typeof body.sessionTitle === "string" ? body.sessionTitle : pending?.sessionTitle ?? null,
         plan: got.plan,
         review: reviewChoice(mapping, config.defaults),
-        splitOut: handoffs.extras?.[sessionId]?.extras.issues.map((i) => i.title) ?? []
+        splitOut: handoffs.extras?.[sessionId]?.extras.issues.map((i) => i.title) ?? [],
+        workflow: got.workflow
       };
       const choice = sessionChoice("build", mapping, config.defaults, { model: body.model });
       const lead = handoffs.builds[sessionId];
@@ -2180,12 +2276,14 @@ var createApp = (deps) => {
     try {
       const folder = mappedFor(directory);
       const mapping = folder ? config.directories[folder] : undefined;
+      const repositories = (Array.isArray(body.repositories) ? body.repositories : []).flatMap((repo) => isObject2(repo) && typeof repo.name === "string" && repo.name.trim() ? [{ name: repo.name.trim().slice(0, 300), confirmed: repo.confirmed === true }] : []).slice(0, 12);
       const input = {
         identifier,
         issueTitle: typeof body.issueTitle === "string" ? body.issueTitle : null,
         branch: readBranch(directory, read),
         directory,
         context: typeof body.context === "string" ? body.context : "",
+        repositories,
         scale: typeof body.scale === "string" ? body.scale : null
       };
       const choice = sessionChoice("plan", mapping, config.defaults, { model: body.model });
@@ -2325,6 +2423,14 @@ var createApp = (deps) => {
       return;
     const reply = content?.type === "turn-finished" ? withoutBlocks(content.reply) : "";
     const title = content?.sessionTitle ?? null;
+    const workflow = role !== "build" && content?.type === "turn-finished" ? parseWorkflowAssessment(content.reply) : null;
+    if (workflow) {
+      handoffs.workflow = Object.fromEntries(Object.entries({ ...handoffs.workflow ?? {}, [event.session.id]: workflow }).slice(-100));
+      saveHandoffs();
+    } else if (role !== "build" && looksLikePlan(reply) && handoffs.workflow?.[event.session.id]) {
+      delete handoffs.workflow[event.session.id];
+      saveHandoffs();
+    }
     if (finishChoice(mapping, config.defaults) === "draft") {
       for (const identifier of issues) {
         const draft = buildDraft({ directory: folder, sessionId: event.session.id, identifier, title, reply, now: now() });

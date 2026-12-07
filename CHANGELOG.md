@@ -2,6 +2,25 @@
 
 What changed in each Linear+ release. The newest is first. The release workflow uses a version's section as the notes of its GitHub release.
 
+## 1.4.0 (2026-12-07)
+
+### Added
+
+- The Linear+ Planning card shows plan state, repository scope with sources, related Linear plans, and workflow-fit recommendations. Repository confirmations and additions stay local until the user writes to Linear.
+- Planned work items have a relationship, target repository, acceptance criteria, and estimate. Review Work Items edits or removes proposals before Create Work Items writes child, dependency, or related links.
+- Parent issues can prepare child worktrees in registered OpenChamber projects, start local plans in them, and coordinate dependency-ordered builds with saved progress, resume, and MR links.
+- Issue property shortcuts work on hovered or keyboard-highlighted rows. The `@` issue lookup accepts compact keys such as `nil784` as well as `nil-784`.
+
+### Changed
+
+- Work items require explicit review and creation instead of being written automatically after planning. Estimate-only plans can still write automatically.
+- Possible repositories collapse by default when no confirmed links remain. The Linear+ pill, primary accent, and OpenChamber caption distinguish agent coordination from Linear data.
+
+### Fixed
+
+- Plan discovery searches every registered project, so an issue shows the same Plan ready state when opened from another project.
+- Refresh Plans clears stale local-plan blocks without losing completed or active builds. A linked investigation without a plan-like reply no longer reads as Plan ready.
+
 ## 1.3.5 (2026-11-26)
 
 ### Added

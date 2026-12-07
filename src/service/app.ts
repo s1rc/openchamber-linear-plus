@@ -7,7 +7,8 @@ import {
 } from '@openchamber/sdk';
 import type { Choices } from './choices.ts';
 import { finishChoice, postPlanChoice } from '../shared/folder-settings.ts';
-import { CLAIM_STALE_MS, parsePlanExtras, type ExtrasState } from '../shared/plan-extras.ts';
+import { CLAIM_STALE_MS, parseExtraIssues, parsePlanExtras, type ExtrasState } from '../shared/plan-extras.ts';
+import { parseWorkflowAssessment, type WorkflowAssessment } from '../shared/workflow-fit.ts';
 import { issueOfBranch, readBranch, resolveMapped, trimDir, type ReadText } from './directories.ts';
 import { buildDraft, handoffId, HANDOFFS_MAX, linearIssuesOf, looksLikePlan, PLANS_KEPT, upsertDraft, upsertHandoff, withoutBlocks } from './events.ts';
 import { handoffPrompt, leadBuildPrompt, leadPlanPrompt, PLAN_LIMIT, planPrompt, reviewChoice, sessionChoice } from './handoff.ts';
@@ -49,6 +50,8 @@ type Handoffs = {
   plans?: Record<string, { text: string; at: number }>;
   /** The estimate and split-out issues of each planning session, by session id, and how far a frame got writing them. */
   extras?: Record<string, ExtrasState>;
+  /** The checked execution recommendation of each planning session. */
+  workflow?: Record<string, WorkflowAssessment>;
 };
 
 const EXTRAS_KEPT = 40;
@@ -322,6 +325,13 @@ export const createApp = (deps: Deps) => {
     const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
     const current = handoffs.extras?.[sessionId];
     if (!current) return fail('No plan extras for that session.');
+    if (body.action === 'update-extras') {
+      const reviewable = current.state === 'pending' || (current.state === 'claimed' && now() - (current.claimedAt ?? 0) > CLAIM_STALE_MS);
+      if (!reviewable || (current.created?.length ?? 0) > 0) return fail('Only unwritten work items can be reviewed.');
+      const next: ExtrasState = { ...current, extras: { ...current.extras, issues: parseExtraIssues(body.issues) } };
+      keepExtras(next);
+      return { body: { ok: true, state: next } };
+    }
     if (body.action === 'claim-extras') {
       const free = current.state === 'pending' || (current.state === 'claimed' && now() - (current.claimedAt ?? 0) > CLAIM_STALE_MS);
       if (!free) return { body: { ok: false, claimed: false, state: current } };
@@ -365,17 +375,18 @@ export const createApp = (deps: Deps) => {
    * from an earlier turn (the last message may be a chat answer, such as the card for the issue), else the last reply.
    * Display blocks are taken out. Or why there is none.
    */
-  const readPlan = async (sessionId: string): Promise<{ plan: string; earlier: boolean; isPlan: boolean } | { error: string }> => {
+  const readPlan = async (sessionId: string): Promise<{ plan: string; earlier: boolean; isPlan: boolean; workflow: WorkflowAssessment | null } | { error: string }> => {
     const status = await host.sessions.status(sessionId);
     if (status.status === 'busy') return { error: 'The planning session is still working. Start the build when it has finished.' };
     if (status.status === 'waiting') return { error: 'The planning session is waiting for your answer. Answer it first.' };
     const { reply } = await host.sessions.lastReply(sessionId);
     const last = withoutBlocks(reply ?? '');
-    if (last && looksLikePlan(last)) return { plan: last, earlier: false, isPlan: true };
+    const workflow = handoffs.workflow?.[sessionId] ?? null;
+    if (last && looksLikePlan(last)) return { plan: last, earlier: false, isPlan: true, workflow };
     const kept = handoffs.plans?.[sessionId];
-    if (kept && looksLikePlan(withoutBlocks(kept.text))) return { plan: withoutBlocks(kept.text), earlier: true, isPlan: true };
+    if (kept && looksLikePlan(withoutBlocks(kept.text))) return { plan: withoutBlocks(kept.text), earlier: true, isPlan: true, workflow };
     if (!last) return { error: 'The planning session has no reply to build from.' };
-    return { plan: last, earlier: false, isPlan: false };
+    return { plan: last, earlier: false, isPlan: false, workflow };
   };
 
   /**
@@ -394,13 +405,15 @@ export const createApp = (deps: Deps) => {
     const folder = mappedFor(sessionDirectory);
     const mapping = folder ? config.directories[folder] : undefined;
     // A message action or the session's plan picker supplies the exact reply, not whichever reply came last.
-    const selected = typeof body.planText === 'string' && body.planText.trim() ? withoutBlocks(body.planText).slice(0, PLAN_LIMIT) : null;
+    const selectedText = typeof body.planText === 'string' ? body.planText : '';
+    const selected = selectedText.trim() ? withoutBlocks(selectedText).slice(0, PLAN_LIMIT) : null;
+    const selectedWorkflow = selectedText ? parseWorkflowAssessment(selectedText) : null;
     const choose = (got: Awaited<ReturnType<typeof readPlan>>): Awaited<ReturnType<typeof readPlan>> =>
-      selected && !('error' in got) ? { plan: selected, earlier: true, isPlan: looksLikePlan(selected) } : got;
+      selected && !('error' in got) ? { plan: selected, earlier: true, isPlan: looksLikePlan(selected), workflow: selectedWorkflow ?? got.workflow } : got;
     if (body.mode === 'preview') {
       try {
         const got = choose(await readPlan(sessionId));
-        return { body: 'error' in got ? { ok: false, error: got.error } : { ok: true, plan: got.plan.slice(0, PLAN_LIMIT), postPlan: postPlanChoice(mapping, config.defaults), earlier: got.earlier, isPlan: got.isPlan, lead: handoffs.builds[sessionId]?.role === 'lead' } };
+        return { body: 'error' in got ? { ok: false, error: got.error } : { ok: true, plan: got.plan.slice(0, PLAN_LIMIT), postPlan: postPlanChoice(mapping, config.defaults), earlier: got.earlier, isPlan: got.isPlan, lead: handoffs.builds[sessionId]?.role === 'lead', workflow: got.workflow } };
       } catch (error) {
         log(`plan preview failed: ${message(error)}`);
         return fail(message(error));
@@ -422,6 +435,7 @@ export const createApp = (deps: Deps) => {
         plan: got.plan,
         review: reviewChoice(mapping, config.defaults),
         splitOut: handoffs.extras?.[sessionId]?.extras.issues.map((i) => i.title) ?? [],
+        workflow: got.workflow,
       };
       const choice = sessionChoice('build', mapping, config.defaults, { model: body.model });
       const lead = handoffs.builds[sessionId];
@@ -471,12 +485,17 @@ export const createApp = (deps: Deps) => {
     try {
       const folder = mappedFor(directory);
       const mapping = folder ? config.directories[folder] : undefined;
+      const repositories = (Array.isArray(body.repositories) ? body.repositories : []).flatMap((repo) =>
+        isObject(repo) && typeof repo.name === 'string' && repo.name.trim()
+          ? [{ name: repo.name.trim().slice(0, 300), confirmed: repo.confirmed === true }]
+          : []).slice(0, 12);
       const input = {
         identifier,
         issueTitle: typeof body.issueTitle === 'string' ? body.issueTitle : null,
         branch: readBranch(directory, read),
         directory,
         context: typeof body.context === 'string' ? body.context : '',
+        repositories,
         scale: typeof body.scale === 'string' ? body.scale : null,
       };
       const choice = sessionChoice('plan', mapping, config.defaults, { model: body.model });
@@ -621,6 +640,15 @@ export const createApp = (deps: Deps) => {
     if (!issues.length) return;
     const reply = content?.type === 'turn-finished' ? withoutBlocks(content.reply) : '';
     const title = content?.sessionTitle ?? null;
+    const workflow = role !== 'build' && content?.type === 'turn-finished' ? parseWorkflowAssessment(content.reply) : null;
+    if (workflow) {
+      handoffs.workflow = Object.fromEntries(Object.entries({ ...(handoffs.workflow ?? {}), [event.session.id]: workflow }).slice(-100));
+      saveHandoffs();
+    } else if (role !== 'build' && looksLikePlan(reply) && handoffs.workflow?.[event.session.id]) {
+      // A revised plan without the required evidence must not inherit the earlier plan's recommendation.
+      delete handoffs.workflow[event.session.id];
+      saveHandoffs();
+    }
 
     if (finishChoice(mapping, config.defaults) === 'draft') {
       for (const identifier of issues) {

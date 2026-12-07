@@ -39,6 +39,8 @@ import { CreateIssueDialog, SubIssueForm } from './create-issue.tsx';
 import { DeleteIssueDialog } from './delete-issue.tsx';
 import { TeamMoveDialog } from './team-move.tsx';
 import { createIssueRelation } from '../../shared/writes.ts';
+import { IssuePlanning } from './issue-planning.tsx';
+import { CoordinateBuildsDialog } from './coordinate-builds.tsx';
 
 const PRIORITY_NAME = ['No priority', 'Urgent', 'High', 'Medium', 'Low'] as const;
 
@@ -387,6 +389,7 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
   const workspace = useWorkspace();
   const [starting, setStarting] = useState<'session' | 'plan' | null>(null);
   const [building, setBuilding] = useState(false);
+  const [coordinating, setCoordinating] = useState(false);
   const [addingSubIssue, setAddingSubIssue] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [prompt, setPrompt] = useState<{ issue: IssueRowData; prompt: IssuePrompt } | null>(null);
@@ -562,6 +565,7 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
         </aside>
 
         <div class="lin-issue-body">
+          <IssuePlanning issue={issue} source={buildSource} onPlan={() => setStarting('plan')} onCoordinate={() => setCoordinating(true)} />
           <DescriptionEdit issue={issue} onOpenIssue={onOpenIssue} />
           <section class="lin-subissues">
             <div class="sui-row lin-subissues-head">
@@ -633,6 +637,7 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
         />
       )}
       {starting && <StartSessionDialog issue={issue} plan={starting === 'plan'} onClose={() => setStarting(null)} />}
+      {coordinating && <CoordinateBuildsDialog parent={issue} directory={directory} onClose={() => setCoordinating(false)} onOpenIssue={onOpenIssue} />}
       {building && buildSource && (
         <Modal title={`Start a build for ${issue.identifier}`} onClose={() => setBuilding(false)}>
           <BuildPanel identifier={issue.identifier} source={buildSource} detail={issue} onClose={() => setBuilding(false)} />

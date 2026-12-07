@@ -1,6 +1,5 @@
-// Mounted in the Work Status section and the dashboard: when a plan of this folder has finished with an estimate
-// or split-out issues nobody wrote yet, this frame writes them (src/shared/plan-extras-apply.ts) and says so in a
-// toast. A failure shows as a row with Retry in Work Status.
+// Mounted in the Work Status section and the dashboard: estimate-only plans can still write automatically.
+// Plans with work items wait for Review Work Items in the issue's Planning card. A failure shows with Retry.
 import { toast } from '@openchamber-ext/shared-ui';
 import { useEffect, useState } from 'preact/hooks';
 import { invalidate, useQuery } from './cache.ts';
@@ -30,6 +29,8 @@ export const PlanExtrasRunner = ({ directory, viewerId }: { directory: string; v
     for (const state of extras.data ?? []) {
       // A revised plan has a new `at`, so issues added after an earlier write are not skipped as already handled.
       const handledKey = `${state.sessionId}:${state.at}`;
+      // Work items are explicit writes from the review dialog, never a background side effect of finishing a plan.
+      if (state.extras.issues.length > 0) continue;
       if (!due(state, now) || handled.get(handledKey) === 'done') continue;
       void applyPlanExtras(state, viewerId).then(async (outcome) => {
         if (!outcome) return;

@@ -80,10 +80,10 @@ export const startBuildFor = async (issue: IssueDetail, source: BuildSource, opt
     posted = true;
     postedDocument = Boolean(written.document);
   }
-  // The plan's estimate and split-out issues are written when it finishes; a build started before any frame did it
-  // writes them first. A failure is recorded for Retry in Work Status and does not stop the build.
+  // Estimate-only plans can still be written here. Work items wait for the explicit review and creation click.
+  // A failure is recorded for Retry in Work Status and does not stop the build.
   const extras = await fetchSessionExtras(source.sessionId).catch(() => null);
-  if (extras && (extras.state === 'pending' || extras.state === 'claimed')) await applyPlanExtras(extras, viewerIdNow()).catch(() => null);
+  if (extras && extras.extras.issues.length === 0 && (extras.state === 'pending' || extras.state === 'claimed')) await applyPlanExtras(extras, viewerIdNow()).catch(() => null);
   const started = await requestBuild({ source, identifier: issue.identifier, issueTitle: issue.title, force: options.force, ...(options.model ? { model: options.model } : {}), ...(planText ? { planText } : {}) });
   const target = options.state ?? buildStateOf(issue, issue.team.states.nodes, options.lastState);
   let moved = false;

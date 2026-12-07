@@ -18,6 +18,7 @@ import { openInPanel } from '../shared/open-target.ts';
 import { useProjects } from '../shared/projects.ts';
 import { AssignedPusher, SnapshotPusher } from '../shared/snapshot-pusher.tsx';
 import { PlanExtrasFailures, PlanExtrasRunner } from '../shared/plan-extras-runner.tsx';
+import { PlanExtrasReview } from '../app/components/work-items.tsx';
 import { cycleLine, countByStatus, limitCounts, sortMine } from '../shared/status.ts';
 import type { ProjectSummary, StatusMineIssue, Team } from '../shared/types.ts';
 import { entityName, useDetection, type DetectionState } from '../shared/use-detection.ts';
@@ -149,6 +150,7 @@ const Rows = ({ directory, sessionId, workspace, state }: { directory: string; s
           onDone={() => { setHandled((set) => new Set(set).add(rowKey(handoff))); handoffs.refresh(); }}
         />
       ))}
+      <PlanExtrasReview directory={directory} viewerId={workspace.viewer.id} />
       <PlanExtrasFailures directory={directory} />
       {waiting.map((draft) => (
         <DraftRow

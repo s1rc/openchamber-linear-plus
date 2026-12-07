@@ -180,6 +180,31 @@ body { font-family: var(--oc-font, system-ui, sans-serif); font-size: 13px; }
 }
 .lin-issue-heading { margin: 0; font-size: 1.35rem; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
 .lin-issue-body .lin-md { font-size: 0.95rem; }
+.lin-planning { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--oc-border); border-left: 3px solid var(--oc-primary); border-radius: var(--oc-radius, 8px); background: var(--oc-elevated); color: var(--oc-elevated-fg, var(--oc-fg)); }
+.lin-planning-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 8px; border-radius: var(--oc-radius, 6px); background: color-mix(in srgb, var(--oc-primary) 7%, var(--oc-elevated)); }
+.lin-planning-brand { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid color-mix(in srgb, var(--oc-primary) 35%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--oc-primary) 12%, transparent); color: var(--oc-primary-text); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.lin-planning-possible > summary { color: var(--oc-muted); cursor: pointer; padding: 2px 0; }
+.lin-planning-possible[data-confirmed="true"] > summary { display: none; }
+.lin-planning-possible[data-confirmed="false"] .lin-planning-list { margin-top: 8px; }
+.lin-planning-list { display: flex; flex-direction: column; border-top: 1px solid var(--oc-border); }
+.lin-planning-repo { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; padding: 8px 0; border-bottom: 1px solid var(--oc-border); }
+.lin-planning-repo-main { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.lin-planning-repo-main .lin-link { overflow-wrap: anywhere; }
+.lin-planning-sources { grid-column: 1; min-width: 0; overflow-wrap: anywhere; }
+.lin-planning-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: center; gap: 2px; }
+.lin-planning-add { display: flex; flex-direction: column; gap: 8px; }
+.lin-planning-error { color: var(--oc-error-text); }
+.lin-planning-related { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--oc-border); }
+.lin-planning-related-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.lin-planning-related-row .lin-link { flex: 1 1 auto; min-width: 0; text-align: left; }
+.lin-coordinate-list { display: flex; flex-direction: column; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 8px); overflow: hidden; }
+.lin-coordinate-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 12px; background: var(--oc-elevated); color: var(--oc-elevated-fg, var(--oc-fg)); }
+.lin-coordinate-row + .lin-coordinate-row { border-top: 1px solid var(--oc-border); }
+.lin-coordinate-main { display: flex; flex: 1 1 auto; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.lin-coordinate-main > .lin-link { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.lin-coordinate-badges { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.lin-work-item { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 8px); background: var(--oc-elevated); }
+.lin-work-item-head { display: flex; align-items: center; gap: 8px; }
 .lin-side-section { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .lin-side-title { margin: 0 0 2px; color: var(--oc-muted); font-size: 0.75rem; font-weight: 600; }
 .lin-prop { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 4px; border-radius: var(--oc-radius, 6px); min-width: 0; }

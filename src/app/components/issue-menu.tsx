@@ -69,13 +69,15 @@ type Props = {
   y: number;
   /** Only the property submenus, for surfaces such as chat cards that have no issue action dialogs. */
   propertiesOnly?: boolean;
+  /** A property submenu to open immediately, for a shortcut pressed on an issue row. */
+  initialOpen?: string;
   onClose: () => void;
   onOpen?: (issue: IssueRow) => void;
   onDelete?: (issue: IssueRow) => void;
   onAction?: (issue: IssueRow, action: MenuAction) => void;
 };
 
-export const IssueMenu = ({ issue, x, y, propertiesOnly = false, onClose, onOpen, onDelete, onAction }: Props) => {
+export const IssueMenu = ({ issue, x, y, propertiesOnly = false, initialOpen, onClose, onOpen, onDelete, onAction }: Props) => {
   const workspace = useWorkspace();
   const team = workspace.data?.teamsById.get(issue.team.id);
   const people = useTeamPeople(issue.team.id);
@@ -101,13 +103,13 @@ export const IssueMenu = ({ issue, x, y, propertiesOnly = false, onClose, onOpen
   const subMenu = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [pos, setPos] = useState({ left: Math.max(EDGE, Math.min(x, window.innerWidth - MENU_W - EDGE)), top: y });
-  const [openId, setOpenId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(initialOpen ?? null);
   const [subTop, setSubTop] = useState(0);
   const [query, setQuery] = useState('');
   // Keyboard focus: the row under the cursor in the menu, and in the open submenu when `inSub`.
-  const [active, setActive] = useState(-1);
-  const [subActive, setSubActive] = useState(-1);
-  const [inSub, setInSub] = useState(false);
+  const [active, setActive] = useState(() => initialOpen ? items.findIndex((item) => item.id === initialOpen) : -1);
+  const [subActive, setSubActive] = useState(initialOpen ? 0 : -1);
+  const [inSub, setInSub] = useState(Boolean(initialOpen));
 
   // Too narrow to fly out on either side: the submenu takes the menu's place.
   const drill = pos.left + MENU_W + SUB_W > window.innerWidth - EDGE && pos.left - SUB_W < EDGE;
@@ -177,6 +179,10 @@ export const IssueMenu = ({ issue, x, y, propertiesOnly = false, onClose, onOpen
     const top = Math.max(EDGE, Math.min(wanted, window.innerHeight - height - EDGE));
     if (top !== subTop) setSubTop(top);
   }, [openId, drill, pos.left, pos.top, query, subItems.length]);
+
+  useEffect(() => {
+    if (initialOpen && items.find((item) => item.id === initialOpen)?.searchable) setTimeout(() => search.current?.focus(), 0);
+  }, []);
 
   // The listener stays the same while the handler is replaced on every render, so a key pressed just after a
   // change (a submenu opening) already sees it.

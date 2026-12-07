@@ -10,7 +10,16 @@ export const EXTRA_ISSUES_MAX = 10;
 const TITLE_MAX = 200;
 const DESCRIPTION_MAX = 8_000;
 
-export type ExtraIssue = { title: string; description: string; estimate: number | null };
+export type WorkItemRelationship = 'child' | 'related' | 'blocks' | 'blockedBy';
+export type ExtraIssue = {
+  title: string;
+  description: string;
+  estimate: number | null;
+  /** Missing means related, for plans written before typed work items. */
+  relationship?: WorkItemRelationship;
+  repository?: string;
+  acceptance?: string;
+};
 export type PlanExtras = { estimate: number | null; issues: ExtraIssue[] };
 
 const BLOCK = new RegExp('```' + EXTRAS_FENCE + '[^\\n]*\\n([\\s\\S]*?)```', 'g');
@@ -20,6 +29,33 @@ const number = (value: unknown): number | null =>
 
 const oneLine = (value: unknown, max: number): string =>
   typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+
+const relationship = (value: unknown): WorkItemRelationship =>
+  value === 'child' || value === 'blocks' || value === 'blockedBy' ? value : 'related';
+
+/** Checks and bounds proposed work items from a plan or the review dialog. */
+export const parseExtraIssues = (value: unknown): ExtraIssue[] => {
+  const issues: ExtraIssue[] = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    if (typeof item !== 'object' || item === null) continue;
+    const entry = item as Record<string, unknown>;
+    const title = oneLine(entry.title, TITLE_MAX);
+    if (!title) continue;
+    const description = typeof entry.description === 'string' ? entry.description.trim().slice(0, DESCRIPTION_MAX) : '';
+    const repository = oneLine(entry.repository, 300);
+    const acceptance = typeof entry.acceptance === 'string' ? entry.acceptance.trim().slice(0, 4_000) : '';
+    issues.push({
+      title,
+      description,
+      estimate: number(entry.estimate),
+      ...(entry.relationship !== undefined ? { relationship: relationship(entry.relationship) } : {}),
+      ...(repository ? { repository } : {}),
+      ...(acceptance ? { acceptance } : {}),
+    });
+    if (issues.length >= EXTRA_ISSUES_MAX) break;
+  }
+  return issues;
+};
 
 /** The last extras block of a reply, checked and trimmed. Null when there is none, it is not JSON, or it says nothing. */
 export const parsePlanExtras = (reply: string): PlanExtras | null => {
@@ -34,16 +70,7 @@ export const parsePlanExtras = (reply: string): PlanExtras | null => {
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
-  const issues: ExtraIssue[] = [];
-  for (const item of Array.isArray(record.issues) ? record.issues : []) {
-    if (typeof item !== 'object' || item === null) continue;
-    const entry = item as Record<string, unknown>;
-    const title = oneLine(entry.title, TITLE_MAX);
-    if (!title) continue;
-    const description = typeof entry.description === 'string' ? entry.description.trim().slice(0, DESCRIPTION_MAX) : '';
-    issues.push({ title, description, estimate: number(entry.estimate) });
-    if (issues.length >= EXTRA_ISSUES_MAX) break;
-  }
+  const issues = parseExtraIssues(record.issues);
   const estimate = number(record.estimate);
   return estimate === null && issues.length === 0 ? null : { estimate, issues };
 };
@@ -73,7 +100,12 @@ export const scaleText = (scale: readonly number[], labelOf: (value: number) => 
 
 /** The description of an issue a plan split out: its own text, then where it came from. */
 export const extraDescription = (issue: ExtraIssue, parent: string, sessionTitle: string): string =>
-  [issue.description, `Split out of ${parent} by the plan in "${oneLine(sessionTitle, 120)}". Created by Linear+.`].filter(Boolean).join('\n\n---\n\n');
+  [
+    issue.description,
+    issue.repository ? `Target repository: \`${issue.repository}\`` : '',
+    issue.acceptance ? `## Acceptance criteria\n\n${issue.acceptance}` : '',
+    `Split out of ${parent} by the plan in "${oneLine(sessionTitle, 120)}". Created by Linear+.`,
+  ].filter(Boolean).join('\n\n---\n\n');
 
 /** What the service keeps for one planning session's extras, and how far a frame got writing them. */
 export type ExtrasState = {
@@ -111,6 +143,6 @@ export const extrasSummary = (state: Pick<ExtrasState, 'identifier' | 'estimateS
   const parts: string[] = [];
   if (state.estimateSet !== undefined && state.estimateSet !== null) parts.push(`set the estimate of ${state.identifier} to ${label(state.estimateSet)}`);
   const created = state.created ?? [];
-  if (created.length) parts.push(`created ${created.length === 1 ? created[0] : `${created.slice(0, -1).join(', ')} and ${created.at(-1)}`}, related to ${state.identifier}`);
+  if (created.length) parts.push(`created ${created.length === 1 ? created[0] : `${created.slice(0, -1).join(', ')} and ${created.at(-1)}`} for ${state.identifier}`);
   return parts.length ? parts.join('; ') : `nothing to change on ${state.identifier}`;
 };

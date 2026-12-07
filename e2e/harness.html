@@ -27,6 +27,7 @@
       const worktrees = JSON.parse(q.get('worktrees') || '[]');
       const session = q.get('session') ? JSON.parse(q.get('session')) : null;
       const sessions = JSON.parse(q.get('sessions') || '[]');
+      const files = JSON.parse(q.get('files') || '{}');
       window.__log = [];
       const dark = mode === 'dark';
       const tokens = {
@@ -57,7 +58,16 @@
           if (r.code && r.status === undefined) fail(r.error || 'failed', r.code); else ok(r);
           return;
         }
-        if (m.type === 'start-session') { ok({ sessionId: 'ses_test', sent: 'sent' }); return; }
+        if (m.type === 'start-session') {
+          const project = projects.find((p) => p.id === m.payload.projectId);
+          const worktree = m.payload.worktree?.kind === 'new' ? { directory: `${project?.directory ?? dir}-${m.payload.worktree.name}` } : null;
+          ok({ sessionId: 'ses_test', sent: 'sent', directory: worktree?.directory ?? dir, ...(worktree ? { worktree } : {}) });
+          return;
+        }
+        if (m.type === 'file-read') {
+          if (m.payload.path in files) { ok({ content: files[m.payload.path] }); } else { fail('Not found', 'NOT_FOUND'); }
+          return;
+        }
         if (m.type === 'workspace-read') {
           const k = m.payload.kind;
           if (k === 'projects') { ok({ kind: 'projects', state: 'ready', projects }); return; }

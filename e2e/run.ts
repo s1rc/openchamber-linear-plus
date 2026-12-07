@@ -52,6 +52,7 @@ const server = Bun.serve({
 
 const DIR = '/work/engineering-api';
 const PROJECTS = JSON.stringify([{ id: 'ocp1', name: 'engineering-api', directory: DIR }]);
+const FILES = JSON.stringify({ '.git/config': '[remote "origin"]\n\turl = https://gitlab.com/acme/checkout.git\n' });
 
 type Ctx = { page: Page; frame: FrameLocator; log: () => Promise<{ type: string; payload: any }[]> };
 
@@ -246,6 +247,84 @@ const tests: Test[] = [
     },
   },
   {
+    name: 'issue-planning',
+    run: async (browser) => {
+      const ctx = await open(browser, { page: 'panel/index.html', surface: 'page', files: FILES, projects: PROJECTS });
+      await navItem(ctx, 'Issues').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      const planning = ctx.frame.locator('.lin-pane .lin-planning');
+      await planning.waitFor();
+      expect((await planning.innerText()).includes('Not planned'), 'an issue with no plan reads Not planned');
+      expect(await planning.locator('.lin-planning-brand svg').count() === 1, 'the Linear+ pill uses the extension glyph');
+      expect((await planning.innerText()).includes('Repository choices stay local until you write to Linear.'), 'the caption distinguishes OpenChamber planning from Linear data');
+      expect((await planning.innerText()).includes('Related Linear plans'), 'related documents are named as Linear plans');
+      const direct = planning.locator('.lin-planning-repo', { hasText: 'gitlab.com/acme/checkout' });
+      await direct.waitFor();
+      expect((await direct.innerText()).includes('Confirmed'), 'a repository linked to the issue is confirmed');
+      const possible = planning.locator('.lin-planning-repo', { hasText: 'gitlab.com/acme/argo' });
+      expect((await possible.innerText()).includes('Possible'), 'a repository from a related plan starts as possible');
+      expect((await planning.innerText()).includes('ENG-13 plan: Coordinate checkout and Argo'), 'the related plan is named');
+      expect((await planning.innerText()).includes('Downstream dependent'), 'and its relationship is explicit');
+      await direct.getByRole('button', { name: 'Remove', exact: true }).click();
+      await until(async () => await direct.count() === 0, 'Remove takes a repository out of the scope');
+      expect(await planning.locator('.lin-planning-possible').getAttribute('open') === null, 'with no confirmed links the possible repository list is collapsed');
+      await planning.locator('.lin-planning-possible summary').click();
+      await planning.locator('.lin-planning-repo', { hasText: 'gitlab.com/acme/argo' }).waitFor();
+      await possible.getByRole('button', { name: 'Confirm', exact: true }).click();
+      await until(async () => (await possible.innerText()).includes('Confirmed'), 'Confirm marks the possible repository confirmed');
+      await until(async () => (await ctx.log()).some((m) => m.type === 'storage' && m.payload?.key === 'scope:ENG-11' && m.payload?.value?.confirmed?.includes('gitlab.com/acme/argo')), 'the confirmation is stored locally');
+      await planning.getByRole('button', { name: 'Add Repository', exact: true }).click();
+      await planning.locator('input[placeholder="gitlab.com/group/repository"]').fill('github.com/acme/web');
+      await planning.getByRole('button', { name: 'Add Repository', exact: true }).click();
+      const added = planning.locator('.lin-planning-repo', { hasText: 'github.com/acme/web' });
+      await added.waitFor();
+      expect((await added.innerText()).includes('Confirmed'), 'an added repository is confirmed');
+      await planning.getByRole('button', { name: 'Coordinate Builds', exact: true }).click();
+      const coordinated = ctx.frame.locator('.lin-modal');
+      await coordinated.waitFor();
+      await until(async () => {
+        const text = await coordinated.innerText();
+        return text.includes('Plan needed in the target repository.') || text.includes('Could not read child plans');
+      }, 'the child planning check finishes');
+      expect((await coordinated.innerText()).includes('Plan needed in the target repository.'), 'a child without a local plan is blocked before anything starts');
+      expect((await coordinated.innerText()).includes('ENG-12'), 'the parent lists its open child');
+      expect(await coordinated.getByRole('button', { name: 'Start 0 Builds', exact: true }).isDisabled(), 'no coordinated build starts without a local plan');
+      await coordinated.getByRole('button', { name: 'Prepare 1 Worktree', exact: true }).click();
+      await until(async () => (await coordinated.innerText()).includes('Worktree ready in engineering-api'), 'the child worktree is prepared in its registered project');
+      expect((await ctx.log()).some((m) => m.type === 'start-session' && m.payload?.projectId === 'ocp1' && m.payload?.worktree?.name === 'matt/eng-12-add-idempotency-keys-to-the-pa'), 'worktree setup uses the child branch and project without opening a session');
+      await coordinated.getByRole('button', { name: 'Start 1 Local Plan', exact: true }).click();
+      await until(async () => (await coordinated.innerText()).includes('Local plan started.'), 'the prepared worktree starts a local plan');
+      expect(calls.some((c) => c.key.startsWith('POST /plan ') && c.hit), 'the local plan starts through the service');
+      await coordinated.getByRole('button', { name: 'Close', exact: true }).click();
+      await ctx.page.context().close();
+
+      const investigation = await open(browser, { page: 'panel/index.html', surface: 'page' });
+      await navItem(investigation, 'Issues').click();
+      await investigation.frame.locator('[data-issue="ENG-14"]').click();
+      const unfinished = investigation.frame.locator('.lin-pane .lin-planning');
+      await unfinished.waitFor();
+      await until(async () => (await unfinished.innerText()).includes('Not planned'), 'a linked investigation without a plan reply still reads Not planned');
+      await investigation.page.context().close();
+
+      const crossProjects = JSON.stringify([
+        { id: 'ocp1', name: 'engineering-api', directory: DIR },
+        { id: 'ocp2', name: 'inflcr-argo', directory: '/work/other-argo' },
+      ]);
+      const crossSessions = JSON.stringify([{
+        id: 'ses_cross', title: 'ENG-11 plan', projectId: 'ocp2', directory: '/work/other-argo', agent: 'plan', parentId: null,
+        createdAt: 1, updatedAt: 5, archivedAt: null, worktree: null, activity: 'idle', outcome: 'completed',
+        items: [{ id: 'linear-dashboard:ENG-11', data: { identifier: 'ENG-11', issueId: 'i-eng-11' } }], links: [],
+      }]);
+      const cross = await open(browser, { page: 'panel/index.html', surface: 'page', projects: crossProjects, sessions: crossSessions });
+      await navItem(cross, 'Issues').click();
+      await cross.frame.locator('[data-issue="ENG-11"]').click();
+      const ready = cross.frame.locator('.lin-pane .lin-planning');
+      await until(async () => (await ready.innerText()).includes('Plan ready'), 'a plan linked in another registered project is found');
+      expect(await ready.getByRole('button', { name: 'Revise Plan', exact: true }).count() === 1, 'the other project offers Revise Plan');
+      await cross.page.context().close();
+    },
+  },
+  {
     name: 'issue-rail',
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'panel' }, 360, 800);
@@ -425,17 +504,26 @@ const tests: Test[] = [
     run: async (browser) => {
       const before = calls.length;
       const ctx = await open(browser, { page: 'status/index.html', surface: 'status', fx: 'plan-extras' }, 360, 700);
+      await ctx.frame.locator('[data-review-extras="ses_plan16"] button', { hasText: 'Review Work Items' }).click();
+      const review = ctx.frame.locator('.lin-modal');
+      await review.waitFor();
+      await until(async () => (await review.textContent())?.includes('Child of the planned issue'), 'the review mounts the child relationship');
+      expect(await review.locator('input[placeholder="gitlab.com/group/repository"]').inputValue() === 'gitlab.com/acme/checkout', 'and the target repository');
+      await review.getByRole('button', { name: 'Create 1 Work Item', exact: true }).click();
       let said: string[] = [];
       for (let i = 0; i < 40 && !said.some((t) => t.includes('ENG-40')); i += 1) {
         await ctx.page.waitForTimeout(250);
         said = await toasts(ctx);
       }
-      expect(said.some((t) => t === 'Plan for ENG-16: set the estimate of ENG-16 to M; created ENG-40, related to ENG-16.'), `the frame writes the plan's extras and says so (got ${said.join(' | ')})`);
+      expect(said.some((t) => t === 'Plan for ENG-16: set the estimate of ENG-16 to M; created ENG-40 for ENG-16.'), `the reviewed plan writes its extras and says so (got ${said.join(' | ')})`);
       const made = calls.slice(before).map((c) => c.key);
-      expect(made.some((k) => k.includes('claim-extras')), 'it claims the plan first');
+      expect(made.some((k) => k.includes('update-extras')), 'it saves the reviewed work items first');
+      expect(made.some((k) => k.includes('claim-extras')), 'then claims the plan');
       expect(made.some((k) => k.includes('mutation IssueUpdate') && k.includes('"estimate":3')), 'it sets the estimate on the team scale');
       expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('Add refund screenshots')), 'it creates the split-out issue');
-      expect(made.some((k) => k.includes('mutation IssueRelationCreate')), 'and relates it');
+      expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('"stateId":"t-eng-backlog"')), 'and puts it in Backlog, not the team default or Triage');
+      expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('"parentId":"i-eng-16"')), 'and makes it a child, not a related issue');
+      expect(!made.some((k) => k.includes('mutation IssueRelationCreate')), 'a child needs no extra related relation');
       expect(made.some((k) => k.includes('extras-done')), 'and reports it done');
       expect(made.filter((k) => k.includes('mutation IssueCreate')).length === 1, 'exactly once');
       await ctx.page.context().close();
@@ -571,6 +659,22 @@ const tests: Test[] = [
       await ctx.page.keyboard.press('Escape');
       await until(async () => (await menu.count()) === 0, 'then the menu');
       expect(await ctx.frame.locator('[data-issue="ENG-13"]').count() === 1, 'and the list is still there');
+      // The same property keys work on the keyboard cursor, then on a hovered row instead.
+      await ctx.frame.locator('.lin-toolbar').first().hover();
+      await ctx.page.keyboard.press('ArrowDown');
+      const cursorId = await ctx.frame.locator('[data-cursor="true"]').getAttribute('data-issue');
+      await ctx.page.keyboard.press('l');
+      await ctx.frame.locator('.lin-menu--sub[aria-label="Labels"]').waitFor();
+      const cursorMenuLabel = await menu.getAttribute('aria-label');
+      expect(cursorMenuLabel === `${cursorId} actions`, `L opens Labels for the keyboard-highlighted issue (got ${cursorMenuLabel}, cursor ${cursorId})`);
+      await ctx.page.keyboard.press('Escape');
+      await until(async () => (await sub.count()) === 0 && (await menu.count()) === 1, 'Escape leaves the shortcut menu');
+      await ctx.page.keyboard.press('Escape');
+      await until(async () => (await menu.count()) === 0, 'and closes it');
+      await ctx.frame.locator('[data-issue="ENG-11"]').hover();
+      await ctx.page.keyboard.press('s');
+      await ctx.frame.locator('.lin-menu--sub[aria-label="Status"]').waitFor();
+      expect(await menu.getAttribute('aria-label') === 'ENG-11 actions', 'S opens Status for the hovered issue, not the keyboard cursor');
       await ctx.page.context().close();
     },
   },
@@ -868,6 +972,8 @@ const tests: Test[] = [
       const ctx = await open(browser, { page: 'dialog/index.html', surface: 'dialog', item, projects: PROJECTS, worktrees, sessions }, 672, 800);
       await ctx.frame.locator('.lin-build-plan').waitFor();
       expect((await ctx.frame.locator('.lin-build-plan').innerText()).includes('Sort the saved cards by last use'), 'the message action previews that exact plan');
+      expect((await ctx.frame.locator('.lin-build').innerText()).includes('Workflow recommended'), 'the build shows the checked workflow recommendation');
+      expect((await ctx.frame.locator('.lin-build').innerText()).includes('Three independent card changes.'), 'and the reason for it');
       const before = calls.length;
       await ctx.frame.locator('button', { hasText: /^Write Plan$/ }).click();
       await until(async () => calls.slice(before).some((c) => c.key.includes('mutation IssueUpdate') && c.key.includes('Sort the saved cards by last use') && c.hit), 'Write Plan uses the chosen message');

@@ -7,22 +7,22 @@ import type { GuestSessionRecord } from '@openchamber/sdk';
 import { handoffShown, parseHandoffs, pickBuildSource, type BuildSource, type Handoff } from './handoff-rules.ts';
 import { host } from './host.ts';
 import { isExtrasState, type ExtrasState } from './plan-extras.ts';
+import { isWorkflowAssessment, type WorkflowAssessment } from './workflow-fit.ts';
 import { projectForDirectory } from './start-session.ts';
 
-/** Looks for a build source in the folder's OpenChamber project. Null when there is none or the host cannot say. */
+/** Looks for a build source across every registered OpenChamber project, not only the folder currently open. */
 export const findBuildSource = async (directory: string | null, identifier: string): Promise<BuildSource | null> => {
   const plans = await planSessions(identifier);
   try {
-    const project = await projectForDirectory(directory);
-    if (project) {
-      const snapshot = await host.listSessions(project.id);
-      const found = pickBuildSource(snapshot?.sessions ?? [], identifier, new Set(plans.map((p) => p.sessionId)));
-      if (found) return found;
-    }
+    const projects = (await host.listProjects())?.projects ?? [];
+    const snapshots = await Promise.all(projects.map((project) => host.listSessions(project.id).catch(() => null)));
+    const sessions = snapshots.flatMap((snapshot) => snapshot?.sessions ?? []);
+    const found = pickBuildSource(sessions, identifier, new Set(plans.map((p) => p.sessionId)));
+    if (found) return found;
   } catch {
     // The host cannot say; the service's own list below still can.
   }
-  // The panel may be open in another project than the issue's repo. The service knows the plan sessions it started.
+  // The service knows plan sessions Linear+ started, including sessions in another project.
   const own = plans[0];
   return own ? { sessionId: own.sessionId, directory: own.sessionDirectory, title: own.title, agent: 'plan', inWorktree: true, updatedAt: own.createdAt } : null;
 };
@@ -82,6 +82,8 @@ export type PlanPreview = { plan: string; postPlan: boolean; /** The last reply 
   isPlan: boolean;
   /** The session is a lead: the build runs as a session it starts under it. */
   lead: boolean;
+  /** The checked execution recommendation, absent on older services. */
+  workflow: WorkflowAssessment | null;
 };
 
 /** Reads the plan a build would start from, and the folder's post-the-plan setting. Throws with the service's own words. */
@@ -91,14 +93,14 @@ export const previewPlan = async (input: { source: Pick<BuildSource, 'sessionId'
     name: 'Linear+',
   });
   if (reply.ok === false || typeof reply.plan !== 'string') throw new Error(reply.error ?? 'The Linear+ service could not read the plan.');
-  return { plan: reply.plan, postPlan: reply.postPlan === true, earlier: reply.earlier === true, isPlan: reply.isPlan !== false, lead: reply.lead === true };
+  return { plan: reply.plan, postPlan: reply.postPlan === true, earlier: reply.earlier === true, isPlan: reply.isPlan !== false, lead: reply.lead === true, workflow: isWorkflowAssessment(reply.workflow) ? reply.workflow : null };
 };
 
 /**
  * Asks the service to start the plan session in a folder with the plan agent and model from Settings, or `model` for this one.
  * `lead`: the plan goes to a lead session instead, the one named (made with the worktree) or a new one for `true`.
  */
-export const requestPlan = async (input: { identifier: string; directory: string; issueTitle: string; context: string; model?: string; scale?: string; lead?: string | true; leadTitle?: string }): Promise<BuildStarted> => {
+export const requestPlan = async (input: { identifier: string; directory: string; issueTitle: string; context: string; repositories?: { name: string; confirmed: boolean }[]; model?: string; scale?: string; lead?: string | true; leadTitle?: string }): Promise<BuildStarted> => {
   const { model, ...rest } = input;
   const reply = await api(host, 'POST', '/plan', { body: model ? { ...rest, model } : rest, name: 'Linear+' });
   if (reply.ok === false || typeof reply.sessionId !== 'string') throw new Error(reply.error ?? 'The Linear+ service did not start the plan.');
@@ -119,7 +121,7 @@ export const fetchSessionExtras = async (sessionId: string): Promise<ExtrasState
 };
 
 /** Tells the service how writing a plan's extras goes. `claim-extras` answers whether this frame may write them. */
-export const reportExtras = async (body: { sessionId: string; action: 'claim-extras' | 'extras-done' | 'extras-failed' | 'retry-extras' } & Record<string, unknown>): Promise<ExtrasState | null> => {
+export const reportExtras = async (body: { sessionId: string; action: 'claim-extras' | 'extras-done' | 'extras-failed' | 'retry-extras' | 'update-extras' } & Record<string, unknown>): Promise<ExtrasState | null> => {
   const reply = await api(host, 'POST', '/handoffs', { body, name: 'Linear+' });
   if (reply.ok === false) return null;
   if (body.action === 'claim-extras' && reply.claimed !== true) return null;

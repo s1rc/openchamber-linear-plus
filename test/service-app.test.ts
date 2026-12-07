@@ -494,6 +494,41 @@ describe('lead mode', () => {
   });
 });
 
+describe('workflow execution recommendation', () => {
+  test('the finished plan stores its checked fit, previews it, and hands it to the build without the fence', async () => {
+    const ctx = setup();
+    const evidence = '```linear-workflow\n{"units":["Web","Mobile","Fixtures"],"independent":true,"similar":true,"sameFolder":true,"multiRepo":false,"reason":"Three independent display changes."}\n```';
+    await deliver(ctx, finished({}, `${PLAN_REPLY}\n\n${evidence}`));
+    const preview = (await ctx.call('POST', '/handoff', { mode: 'preview', sessionId: 'ses_1', identifier: 'ENG-5' })).body;
+    expect(preview.workflow).toEqual({ recommendation: 'workflow', reason: 'Three independent display changes.', units: ['Web', 'Mobile', 'Fixtures'] });
+    expect(preview.plan).not.toContain('linear-workflow');
+    await ctx.call('POST', '/handoff', { sessionId: 'ses_1', identifier: 'ENG-5' });
+    const prompt = String(ctx.calls.started[0]!.prompt);
+    expect(prompt).toContain('Use the openchamber_workflow tool for implementation');
+    expect(prompt).toContain('Call workflow.check first, then workflow.run');
+    expect(prompt).not.toContain('linear-workflow');
+  });
+
+  test('a revised plan without evidence does not inherit the earlier recommendation', async () => {
+    const ctx = setup();
+    const evidence = '```linear-workflow\n{"units":["Web","Mobile","Fixtures"],"independent":true,"similar":true,"sameFolder":true,"multiRepo":false,"reason":"Three independent display changes."}\n```';
+    await deliver(ctx, finished({}, `${PLAN_REPLY}\n\n${evidence}`));
+    await deliver(ctx, finished({}, PLAN_REPLY));
+    const preview = (await ctx.call('POST', '/handoff', { mode: 'preview', sessionId: 'ses_1', identifier: 'ENG-5' })).body;
+    expect(preview.workflow).toBeNull();
+  });
+
+  test('an explicitly selected plan message keeps its own assessment', async () => {
+    const ctx = setup();
+    ctx.calls.reply = PLAN_REPLY;
+    const selected = `${PLAN_REPLY}\n\n\`\`\`linear-workflow\n{"units":["API","Helm","Argo"],"independent":true,"similar":true,"sameFolder":false,"multiRepo":true,"reason":"Three repositories need separate sessions."}\n\`\`\``;
+    const preview = (await ctx.call('POST', '/handoff', { mode: 'preview', sessionId: 'ses_1', identifier: 'ENG-5', sessionDirectory: WT, planText: selected })).body;
+    expect(preview.workflow.recommendation).toBe('lead');
+    expect(preview.workflow.reason).toBe('Three repositories need separate sessions.');
+    expect(preview.plan).not.toContain('linear-workflow');
+  });
+});
+
 describe('a chat answer is not a plan', () => {
   const PLAN = '## Plan\n\n1. Read the module\n2. Change the check\n3. Add tests\n4. Run the suite\n\nRisk: callers break. '.padEnd(700, 'x');
 
@@ -582,7 +617,7 @@ describe('post the plan', () => {
     ctx.calls.reply = '## Plan\n1. Do it';
     await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, postPlan: true } } });
     const { body } = await ctx.call('POST', '/handoff', { mode: 'preview', sessionId: 'ses_1', identifier: 'ENG-5', sessionDirectory: WT });
-    expect(body).toEqual({ ok: true, plan: '## Plan\n1. Do it', postPlan: true, earlier: false, isPlan: false, lead: false });
+    expect(body).toEqual({ ok: true, plan: '## Plan\n1. Do it', postPlan: true, earlier: false, isPlan: false, lead: false, workflow: null });
     expect(ctx.calls.started.length).toBe(0);
     ctx.calls.status = 'busy';
     expect((await ctx.call('POST', '/handoff', { mode: 'preview', sessionId: 'ses_1', identifier: 'ENG-5', sessionDirectory: WT })).body.error).toContain('still working');
@@ -762,6 +797,15 @@ describe('plan extras', () => {
     });
   });
 
+  test('review updates pending work items with their typed relationship and repository', async () => {
+    const ctx = setup();
+    await deliver(ctx, finished({}, PLAN));
+    const reviewed = [{ title: 'Argo changes', description: 'Why', relationship: 'child', repository: 'gitlab.com/acme/argo', acceptance: 'Healthy', estimate: 2 }];
+    const updated = (await ctx.call('POST', '/handoffs', { sessionId: 'ses_1', action: 'update-extras', issues: reviewed })).body;
+    expect(updated.state.extras.issues).toEqual(reviewed);
+    expect(updated.state.state).toBe('pending');
+  });
+
   test('a failure keeps what was written and can run again; the plan text and drafts lose the block', async () => {
     const ctx = setup();
     ctx.calls.reply = PLAN;
@@ -781,9 +825,11 @@ describe('plan extras', () => {
     const ctx = setup();
     await deliver(ctx, finished({}, EXTRAS));
     expect((await ctx.call('GET', '/handoffs', undefined, `directory=${WT}`)).body.extras).toEqual([]);
-    await ctx.call('POST', '/plan', { identifier: 'ENG-5', directory: WT, scale: 'Estimates on this team, written as the number: XS = 1, M = 3.' });
+    await ctx.call('POST', '/plan', { identifier: 'ENG-5', directory: WT, scale: 'Estimates on this team, written as the number: XS = 1, M = 3.', repositories: [{ name: 'gitlab.com/acme/api', confirmed: true }, { name: 'gitlab.com/acme/helm', confirmed: false }, { name: '' }] });
     const prompt = String(ctx.calls.started[0]!.prompt);
     expect(prompt).toContain('XS = 1, M = 3');
+    expect(prompt).toContain('gitlab.com/acme/api (confirmed), gitlab.com/acme/helm (possible)');
+    expect(prompt).toContain('Write one coordinating plan');
     expect(prompt).toContain('```linear-plan');
     expect(prompt).toContain('Do not create issues or change estimates yourself');
   });

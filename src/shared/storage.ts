@@ -1,6 +1,8 @@
 // Extension storage: folder mappings and the last view per folder.
 import { api } from '@openchamber-ext/shared-ui';
 import { host } from './host.ts';
+import type { ScopePreference } from './planning-scope.ts';
+import type { CoordinationState } from './coordinated-builds.ts';
 
 export type FinishComments = 'off' | 'draft';
 
@@ -86,6 +88,33 @@ export const getRepo = async (placeKey: string): Promise<StoredRepo | null> => {
 export const setRepo = async (placeKey: string, repo: StoredRepo): Promise<void> => {
   const current = await getRepo(placeKey);
   if (current?.host !== repo.host || current.path !== repo.path) await set(`repo:${placeKey}`, repo);
+};
+
+const EMPTY_SCOPE: ScopePreference = { confirmed: [], removed: [], added: [] };
+
+/** The user's repository-scope choices for one issue. Local only; nothing is written to Linear. */
+export const getScopePreference = async (identifier: string): Promise<ScopePreference> => {
+  const value = await get<Partial<ScopePreference>>(`scope:${identifier.toUpperCase()}`);
+  if (!value) return EMPTY_SCOPE;
+  const names = (input: unknown) => Array.isArray(input) ? input.filter((name): name is string => typeof name === 'string').slice(0, 25) : [];
+  const added = Array.isArray(value.added)
+    ? value.added.filter((repo): repo is StoredRepo => typeof repo === 'object' && repo !== null && typeof repo.host === 'string' && typeof repo.path === 'string').slice(0, 12)
+    : [];
+  return { confirmed: names(value.confirmed), removed: names(value.removed), added };
+};
+
+export const setScopePreference = (identifier: string, preference: ScopePreference): Promise<boolean> =>
+  set(`scope:${identifier.toUpperCase()}`, preference);
+
+/** A parent's coordinated child-build progress. Local only, so a reopened frame can resume it. */
+export const getCoordination = async (identifier: string): Promise<CoordinationState | null> => {
+  const value = await get<CoordinationState>(`coordinate:${identifier.toUpperCase()}`);
+  return value && typeof value.identifier === 'string' && Array.isArray(value.children) ? value : null;
+};
+
+export const setCoordination = (identifier: string, state: CoordinationState): Promise<boolean> => {
+  state.updatedAt = Date.now();
+  return set(`coordinate:${identifier.toUpperCase()}`, state);
 };
 
 /** Whether Start session also moves the issue to its team's first started status. On unless turned off. */

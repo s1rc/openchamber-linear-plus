@@ -5,7 +5,9 @@ import { requestPlan } from './handoff.ts';
 import { estimateLabel } from './format.ts';
 import { planningStateOf, startedStateOf, teamScale, worktreeOnBranch } from './moves.ts';
 import { scaleText } from './plan-extras.ts';
-import { getLeadMode } from './storage.ts';
+import { applyScopePreference, discoverIssuePlanning, planningCacheKey, planningContext } from './planning-scope.ts';
+import { load } from './cache.ts';
+import { getLeadMode, getScopePreference } from './storage.ts';
 import type { IssueDetail, WorkflowState } from './types.ts';
 import { updateIssue, writeErrorText } from './writes.ts';
 
@@ -80,6 +82,16 @@ const moveAfterStart = async (issue: IssueDetail, target: WorkflowState | null, 
  */
 export const startPlanFor = async (issue: IssueDetail, options: StartOptions): Promise<StartOutcome> => {
   const lead = options.lead ?? (await getLeadMode().catch(() => false));
+  const prepared = await Promise.all([
+    load(planningCacheKey(issue), () => discoverIssuePlanning(issue)),
+    getScopePreference(issue.identifier),
+  ]).then(([discovery, preference]) => {
+    const repositories = applyScopePreference(discovery, preference);
+    return {
+      context: planningContext(issue, discovery, repositories),
+      repositories: repositories.map((repo) => ({ name: repo.name, confirmed: repo.confirmed })),
+    };
+  }).catch(() => ({ context: issueContext(issue), repositories: [] as { name: string; confirmed: boolean }[] }));
   let directory = options.existing ?? null;
   let leadSession = lead ? options.existingSession ?? null : null;
   if (!directory) {
@@ -103,7 +115,7 @@ export const startPlanFor = async (issue: IssueDetail, options: StartOptions): P
     // The team's scale goes with the plan, so it ends with an estimate on it.
     const scale = scaleText(teamScale(issue.team), (v) => estimateLabel(v, issue.team.issueEstimationType));
     sessionId = (await requestPlan({
-      identifier: issue.identifier, directory, issueTitle: issue.title, context: issueContext(issue), scale,
+      identifier: issue.identifier, directory, issueTitle: issue.title, context: prepared.context, scale, repositories: prepared.repositories,
       ...(options.model ? { model: options.model } : {}),
       ...(lead ? { lead: leadSession ?? true, leadTitle: `${issue.identifier} ${issue.title}` } : {}),
     })).sessionId;

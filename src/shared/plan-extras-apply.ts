@@ -1,4 +1,4 @@
-// Writes a finished plan's estimate and split-out issues to Linear, with no click: chosen by the user in phase 12.
+// Writes a finished plan's estimate and reviewed work items to Linear after the user's Create Work Items click.
 // The service hands out one claim per planning session, so two open frames never write the same plan twice, and it
 // records what was written, so a retry after a failure creates only the issues still missing.
 import { gql } from './linear.ts';
@@ -16,8 +16,8 @@ export type ExtrasOutcome = { state: ExtrasState; label: (value: number) => stri
 const running = new Set<string>();
 
 /**
- * Claims the extras and writes them: the planned issue's estimate when it has none, then each split-out issue in the
- * same team and project, related to it, assigned to you when Settings says so. Null when another frame has the claim
+ * Claims the extras and writes them: the planned issue's estimate when it has none, then each reviewed work item in the
+ * same team and project, with its chosen parent or dependency relation, assigned to you when Settings says so. Null when another frame has the claim
  * or the service is gone. Never throws: a failure is recorded with what was written before it.
  */
 export const applyPlanExtras = async (pending: ExtrasState, viewerId: string | null): Promise<ExtrasOutcome | null> => {
@@ -32,6 +32,9 @@ export const applyPlanExtras = async (pending: ExtrasState, viewerId: string | n
     let label = (value: number) => String(value);
     try {
       const issue = (await gql<IssueDetailResult>(ISSUE_DETAIL, { id: claimed.identifier })).issue;
+      // Linear's default can be Triage; split-out work starts in Backlog instead.
+      const initialState = issue.team.states.nodes.find((state) => state.type === 'backlog')
+        ?? issue.team.states.nodes.find((state) => state.type === 'unstarted');
       const scale = teamScale(issue.team);
       label = (value: number) => estimateLabel(value, issue.team.issueEstimationType) ?? String(value);
       if (!estimateDone) {
@@ -50,12 +53,20 @@ export const applyPlanExtras = async (pending: ExtrasState, viewerId: string | n
           teamId: issue.team.id,
           title: extra.title,
           description: extraDescription(extra, issue.identifier, claimed.sessionTitle),
+          ...(initialState ? { stateId: initialState.id } : {}),
           ...(issue.project ? { projectId: issue.project.id } : {}),
+          ...(extra.relationship === 'child' ? { parentId: issue.id } : {}),
           ...(estimate !== null ? { estimate } : {}),
           ...(assignee ? { assigneeId: assignee } : {}),
         });
         created.push(made.identifier);
-        await gql(ISSUE_RELATION_CREATE, { input: { issueId: made.id, relatedIssueId: issue.id, type: 'related' } });
+        if (extra.relationship === 'blocks') {
+          await gql(ISSUE_RELATION_CREATE, { input: { issueId: made.id, relatedIssueId: issue.id, type: 'blocks' } });
+        } else if (extra.relationship === 'blockedBy') {
+          await gql(ISSUE_RELATION_CREATE, { input: { issueId: issue.id, relatedIssueId: made.id, type: 'blocks' } });
+        } else if (extra.relationship !== 'child') {
+          await gql(ISSUE_RELATION_CREATE, { input: { issueId: made.id, relatedIssueId: issue.id, type: 'related' } });
+        }
       }
       const done = await reportExtras({ sessionId: claimed.sessionId, action: 'extras-done', estimateDone, estimateSet, created });
       return { state: done ?? { ...claimed, state: 'done', estimateDone, estimateSet, created }, label };

@@ -18,7 +18,7 @@ import { changedOptions, EXTRA_PROPERTIES, orderIssues, resolveOptions, visibleI
 import { useWorkspace } from '../../shared/workspace.ts';
 import { host } from '../../shared/host.ts';
 import { acceptStateOf, planDrop, type IssueInput, type TeamChoice } from '../../shared/moves.ts';
-import type { IssuePrompt, MenuAction, RelationChoice } from '../../shared/issue-menu.ts';
+import { isShortcut, PROPERTY_SHORTCUTS, type IssuePrompt, type MenuAction, type RelationChoice } from '../../shared/issue-menu.ts';
 import { createIssueRelation, updateIssue, writeErrorText } from '../../shared/writes.ts';
 import { CreateIssueDialog } from './create-issue.tsx';
 import { DeleteIssueDialog } from './delete-issue.tsx';
@@ -137,8 +137,8 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [moving, setMoving] = useState<{ issue: Issue; choices: TeamChoice[]; extra: IssueInput; manual?: boolean } | null>(null);
-  // The right-click menu, by key so it shows each change as it saves; and the issue waiting for Delete's confirm.
-  const [menu, setMenu] = useState<{ identifier: string; x: number; y: number } | null>(null);
+  // The right-click or property-shortcut menu, by key so it shows each change as it saves.
+  const [menu, setMenu] = useState<{ identifier: string; x: number; y: number; open?: string } | null>(null);
   const [deleting, setDeleting] = useState<Issue | null>(null);
   const [prompt, setPrompt] = useState<{ issue: Issue; prompt: IssuePrompt } | null>(null);
   const [relation, setRelation] = useState<{ issue: Issue; relation: RelationChoice; create: boolean } | null>(null);
@@ -224,6 +224,8 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     () => (mode === 'board' ? split.visible.flatMap((c) => c.issues) : groups.flatMap((g) => (collapsed.has(g.key) ? [] : g.issues))),
     [mode, split, groups, collapsed],
   );
+  const findIssue = (identifier: string): Issue | undefined =>
+    loaded.find((i) => i.identifier === identifier) ?? [...extraChildren.values()].flat().find((i) => i.identifier === identifier);
 
   // Keyboard: j and k move, Enter opens, Escape closes, / searches, as in Linear.
   useEffect(() => {
@@ -257,6 +259,19 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
         }
         return;
       }
+      const key = event.code.startsWith('Key') ? event.code.slice(3) : event.key;
+      const property = Object.entries(PROPERTY_SHORTCUTS).find(([, shortcut]) => isShortcut(shortcut, key, event.shiftKey))?.[0];
+      const target = root.current?.querySelector<HTMLElement>('[data-issue]:hover')?.dataset.issue
+        ?? root.current?.querySelector<HTMLElement>('[data-cursor="true"]')?.dataset.issue
+        ?? cursorId;
+      const issue = property && target ? findIssue(target) : undefined;
+      if (property && issue) {
+        event.preventDefault();
+        const box = root.current?.querySelector(`[data-issue="${CSS.escape(issue.identifier)}"]`)?.getBoundingClientRect();
+        setCursorId(issue.identifier);
+        setMenu({ identifier: issue.identifier, x: (box?.left ?? 0) + 12, y: (box?.bottom ?? 0) + 4, open: property });
+        return;
+      }
       if (event.key === 'Enter' && cursorId) { event.preventDefault(); setOpenId(cursorId); }
     };
     document.addEventListener('keydown', onKey);
@@ -281,8 +296,6 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     if (plan.kind === 'team') setMoving({ issue, choices: plan.choices, extra: plan.extra.input });
     if (plan.kind === 'refused') void toast(host, 'info', plan.reason);
   };
-  const findIssue = (identifier: string): Issue | undefined =>
-    loaded.find((i) => i.identifier === identifier) ?? [...extraChildren.values()].flat().find((i) => i.identifier === identifier);
   const onContextMenu = (event: MouseEvent) => {
     const identifier = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-issue]')?.dataset.issue;
     const issue = identifier ? findIssue(identifier) : undefined;
@@ -313,6 +326,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
           issue={menuIssue}
           x={menu.x}
           y={menu.y}
+          initialOpen={menu.open}
           onClose={() => setMenu(null)}
           onOpen={open}
           onDelete={setDeleting}

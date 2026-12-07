@@ -9,12 +9,12 @@ Run all of these before a release. Each must pass.
 | Command | What it checks |
 |---|---|
 | `bun run typecheck` | TypeScript, the whole project |
-| `bun test` | 526 unit and route tests in `test/` (see below) |
+| `bun test` | 555 unit and route tests in `test/` (see below) |
 | `bun run validate-queries` | Every GraphQL query and mutation against Linear's published schema, and its complexity score under Linear's 10,000 point limit. No call to your workspace. Run it with `--refresh` before a release: since November 2026 the published schema leaves out Linear's `[Internal]` fields, and a query that uses one fails here |
 | `bun run build` | Bundles the panel, dialog, Work Status, blocks, background and service |
 | `bun run check` | `openchamber-guest-check`: the manifest and built files are ready to install |
 | `bun run smoke` | Starts the built service against a fake host and calls every route, including the plan to build handoff and lead mode |
-| `bun run e2e` | Builds, writes the fixtures, then drives the built frames in headless Chrome against a mock host (`e2e/`): 29 screen tests, fake data only |
+| `bun run e2e` | Builds, writes the fixtures, then drives the built frames in headless Chrome against a mock host (`e2e/`): 30 screen tests, fake data only |
 
 Also check by grep:
 
@@ -27,7 +27,7 @@ Also check by grep:
 `bun test` covers the pure rules and the service, with fakes for the host, the disk and Linear:
 
 - **Service** (`service.test.ts`, `service-app.test.ts`, `mention-issues.test.ts`): folder resolution, agent instructions, `@` rows (issues, projects, documents; cached, and live with the API key), session events, finish-comment drafts, plan to build, Start plan, lead mode (plan and build steps sent to the lead, every plan question relayed to the user, its progress lines are no plan rows), agent and model choice (folder, all folders, one-off override), plan extras (claim, done, failed, retry, never twice).
-- **Plan and build** (`handoff.test.ts`, `plan-extras.test.ts`, `plan-repositories.test.ts`, `moves.test.ts`): which session to build from, the plan section in a description, repositories linked from other issues in the plan, which status to move to, the `linear-plan` block, estimate snapping.
+- **Plan and build** (`handoff.test.ts`, `plan-extras.test.ts`, `plan-repositories.test.ts`, `planning-scope.test.ts`, `workflow-fit.test.ts`, `coordinated-builds.test.ts`, `moves.test.ts`): which session to build from, the plan section in a description, repositories linked from other issues in the plan, pre-plan repository scope and related-plan discovery, scope confirmations and additions, coordinating-plan prompts, workflow fit evidence and execution handoff, child dependency order and coordinated-build progress, which status to move to, the `linear-plan` block, estimate snapping.
 - **Dashboard rules**: the issue menu (`issue-menu.test.ts`), the Inbox's notification text (`inbox.test.ts`), task boxes in a description (`tasks.test.ts`), the rich editor's Markdown round trip and editing commands (`rich.test.ts`), grouping, board columns and drag, view options, nesting, burn-up (cycles and projects), project activity text, detection, view state, the sidebar tree (`nav.test.ts`), milestones, the dialog's picker (`picker.test.ts`), blocks and slash commands, status rows, colors, the cache.
 
 ### Screen tests (`bun run e2e`)
@@ -41,6 +41,7 @@ Also check by grep:
 | `issue-pane` | An issue from a list opens in the right-hand pane with its trail, the list stays beside it, a milestone can be assigned, another row swaps it, Escape closes it; a cycle's issue opens in the same pane |
 | `issue-relations` | Lists count only unfinished dependencies; completed prerequisites and dependents leave Blocked by or Blocking and appear under Related. Right click changes a relation's type or direction, and the hover X removes it |
 | `issue-documents` | Resources sits under the always-visible sub-issue list and combines links with documents; its plus menu opens the resource actions, and documents expand inline without opening an external link. An empty Sub-issues section opens a drawer that creates a linked child |
+| `issue-planning` | Planning carries the Linear+ glyph and OpenChamber caption, names Related Linear plans, and shows direct and related-plan repositories with Confirmed or Possible scope, collapsing the possible list when no confirmed links remain, names a downstream plan, confirms and removes repositories, adds one by hand, and stores the choice locally. A linked investigation without a plan reply still reads Not planned. A plan linked in another registered project shows Plan ready and Revise Plan. Coordinate Builds blocks a child without a local plan before anything starts, then prepares its worktree in the registered project and starts a local plan there without opening the session. Refresh Plans replaces stale local-plan blocks while preserving completed or active builds |
 | `issue-rail` | On the rail the issue replaces the view, with its trail; Back returns to the list |
 | `worktree-fallback` | An unusable saved route, issue or project opens the issue named by the worktree prefix, including a prefix after the main checkout's name |
 | `sidebar` | The folder's team is open with Home, Triage (count 1), Issues, Projects, Views; the sub-team sits under it and opens; a saved view opens the team's issues with it picked; open teams are remembered |
@@ -48,7 +49,7 @@ Also check by grep:
 | `project-edit` | A project's name, status and lead save from its overview, its properties include Priority, and a milestone's description saves; each sends the matching mutation. The side column draws the burn-up chart and lists the activity; the main column keeps the full milestone descriptions |
 | `copy-buttons` | Copy ID copies the key |
 | `assign-to-me` | With the Settings default on, New issue starts assigned to you and says so |
-| `plan-extras` | The Work Status frame claims a finished plan, sets the estimate on the team's scale, creates the split-out issue once, relates it, reports it done, and toasts what it did |
+| `plan-extras` | Work Status offers Review Work Items instead of creating them in the background. The review shows the child relationship and repository; Create Work Items saves the review, claims the plan, sets the estimate, creates the child with parentId once, and reports it done |
 | `description` | A click in the description does not edit it; a checklist draws boxes with no bullets, a click ticks a box and saves the description; Edit description still edits |
 | `rich-editor` | Edit description opens rich text with headings, bold and the checklist drawn; Cancel on untouched text saves nothing; Enter after a task adds an unticked one, the toolbar's Bold applies; the Markdown tab shows what Linear will store; Save sends it. Runs on a real clock: ProseMirror tells clicks apart by time |
 | `rail-settings` | The rail header has Settings, the view dropdown does not; a second click goes back |
@@ -61,7 +62,7 @@ Also check by grep:
 | `inbox` | Notifications read only published fields: each says who did what (comment, assignment, new status, project update with its health); opening one opens the issue and marks it read |
 | `status-plan-row` | A session sees only its own plan, not another session's plan for the folder. At 280 px the plan row's buttons are in title case, nothing scrolls sideways, Dismiss stays inside, the row draws no hover; Write Plan writes the plan and starts no build |
 | `long-plan` | A plan over 6,500 characters creates an issue-linked full-plan document with no model call; the issue keeps a concise source-only summary with the document link and no `[cut]` marker. An existing plan document updates in place |
-| `plan-message` | Start build from this plan on a message previews and writes that exact message, not the session's latest reply |
+| `plan-message` | Start build from this plan on a message previews and writes that exact message, not the session's latest reply. The build shows the checked workflow recommendation and its reason |
 | `add-plan-only` | The LinearIssue card and the issue view's bar share their buttons, in title case and with no orange one: Start Session, Plan, Write Plan, Build (the bar starts with Attach); the card's Write Plan writes the plan into the description and says so; an issue with no plan shows Write Plan and Build disabled with a Plan first hint |
 | `block-properties` | Right-click LinearIssue and LinearIssueList rows opens the dashboard's property menu without its other issue actions; status choices use the available height and stay open on wheel scroll; status and project changes save, and the card shows its saved status |
 | `list-surface` | My issues and a cycle's issues sit on the same card; a project's list uses its section's card |
@@ -94,28 +95,21 @@ Keep those copies in a temp folder, never in `../shared-ui`.
 
 Reload Linear+ in Settings, Extensions first.
 
-### Writes to Linear without a click: test these first
-
-**Plan estimate and split-out issues.** This is the one place Linear+ writes to Linear without a click.
+### Plan estimates and reviewed work items: test these first
 
 Use a throwaway issue in a team that uses estimates, with no estimate set.
 
-1. Click **Start plan** on the issue. The plan session's first message asks it to size the work on the team's scale, by coding agent effort, and to end with a `linear-plan` block.
-2. Answer any questions until the plan finishes, with the Work Status section (or the Linear+ page) open.
-3. Within about a minute a toast says what was written, for example "Plan for ENG-16: set the estimate of ENG-16 to M; created ENG-40, related to ENG-16".
-4. In Linear, check:
-   - the estimate on the planned issue, and that an estimate already set by hand is kept;
-   - each split-out issue is in the same team and project, has its own estimate, is related to the planned issue, and is assigned to you only when "Assign new issues to me" is on;
-   - nothing is created twice when the plan is revised in a later turn, or when two Linear+ frames are open.
-5. A plan that splits nothing sets only the estimate.
-6. Click **Start build**. The plan shown has no JSON block, and the build session's first message says to leave the split-out parts alone.
-7. On a failure, Work Status shows a row with **Retry**, and a retry creates only the issues still missing.
+1. Click **Start plan**. The session sizes the work and ends with a `linear-plan` block.
+2. A plan with no work items can set the estimate automatically. An estimate already set by hand is kept.
+3. A plan with proposed work items shows **Review Work Items** in Work Status and the issue's Planning card. Nothing is created in the background or by Start Build.
+4. Review the title, description, relationship, repository and acceptance criteria. Child means required for the parent's acceptance criteria; blocks and blockedBy create dependency links; related is independent follow-up work.
+5. Click **Create Work Items**. In Linear, check the estimate, one target repository and acceptance text per issue, the correct parent or relation, Backlog rather than Triage, and assignment only when "Assign new issues to me" is on.
+6. On a failure, retry creates only issues still missing. A retry after a partial write keeps the original work items to avoid duplicates.
 
 Things to watch:
 
-- How good the agent's sizing is, and whether it splits too often or too rarely. The prompt is `planPrompt` in `src/service/handoff.ts`.
-- A plan that finishes with no Linear+ frame open is written when one opens next, or when Start build runs. With the optional API key the service could write on its own; it does not yet.
-- An issue created just before a failed "related" link stays unrelated; link it by hand.
+- How good the agent's sizing and relationship choices are. The prompt is `planPrompt` in `src/service/handoff.ts`.
+- A child created just before a failed later write stays on the parent; a related issue created just before a failed relation stays unlinked and should be linked by hand.
 
 ### Plan and build
 
@@ -124,6 +118,9 @@ Things to watch:
 - [ ] Lead on (Settings, Plan and build): Start plan makes one session in the worktree, and it starts "<KEY> plan" nested under it on the plan agent and model. Every question from the plan session is shown to you, and your answer goes back to it; the lead never answers one itself. When the plan is done, the lead repeats it with the card, and the Work Status row offers Start build. Start build opens the lead, which starts "<KEY> build" under it on the build agent and model. No empty session is left.
 - [ ] Lead off: Start plan makes the worktree, an empty first session and "<KEY> plan"; Start build makes "<KEY> build".
 - [ ] A plan naming an issue linked to another repository: Write Plan and Start Build both include a Related repositories entry for it, while an issue in the planned issue's own repository adds none.
+- [ ] An unplanned issue with repositories in its comments, dependency links and a downstream plan document shows them as Possible in Planning, with source links and the related plan's relationship. Confirm, Remove and Add Repository survive reload. Start plan includes the resulting scope and related-plan excerpts, and asks for per-repository ordering, validation and rollback without promising automatic build fan-out.
+- [ ] Workflow fit: a plan with 3 similar independent units in one checkout shows Workflow recommended; fewer, dependent or dissimilar units show Single build recommended; multi-repository work shows Lead sessions recommended. Start build on a fitting plan asks the agent for workflow.check and workflow.run, with the build session's agent and model and no acceptance-model setting. With the Workflow tool off, the build says so and continues directly.
+- [ ] Coordinate Builds on a parent with children in different repositories: every child needs its own local plan. Missing projects are named. Prepare Worktrees creates empty linked sessions and child worktrees in the matching projects. Start Local Plans starts planning in those worktrees without opening the sessions. Missing plans and external blockers start no builds. Children start in dependency order in their own plan worktrees, a failure blocks only dependents, Resume retries without repeating Done children, MR links appear after completion, and the parent still needs final validation.
 - [ ] After the build: the **All folders** choice and AI reviewers reach the build in a folder left on "All folders"; **This folder** (Off included) overrides it in a pinned folder. Saving All folders with an empty reviewer field stores CodeRabbit explicitly, and it still shows after switching projects.
 - [ ] After the build: a silent AI reviewer produces Request Review and Request Full Review cards, and no comment is posted without a click. Outstanding required approvals keep the MR watch active; optional approvals do not. A mergeable MR with all required approvals gets Merge and Cancel, and only Merge merges it.
 - [ ] Finish comments and Add the plan: the **All folders** choice applies in a pinned folder left on "All folders" (an existing folder that was Off follows it); **This folder** (Off included) overrides it.

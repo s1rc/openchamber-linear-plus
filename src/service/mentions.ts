@@ -22,9 +22,12 @@ export const ISSUE_ROWS_MAX = 12;
 /** Issues listed for `@` alone, under the branch's issue. */
 const EMPTY_ISSUES = 6;
 
-const KEY = /^[A-Za-z][A-Za-z0-9]{0,6}-\d{1,9}$/;
-/** The issue key a query is, such as `nil-784`, upper-cased; null for words. */
-export const keyOf = (query: string): string | null => (KEY.test(query.trim()) ? query.trim().toUpperCase() : null);
+const KEY = /^([A-Za-z][A-Za-z0-9]{0,6}?)-?(\d{1,9})$/;
+/** The issue key a query is, such as `nil-784` or `nil784`, canonical and upper-cased; null for words. */
+export const keyOf = (query: string): string | null => {
+  const match = KEY.exec(query.trim());
+  return match ? `${match[1]!.toUpperCase()}-${match[2]}` : null;
+};
 
 const issueRow = (issue: SnapIssue, note?: string): MentionsItem => ({
   id: issueRowId(issue.identifier),

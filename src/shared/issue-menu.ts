@@ -57,6 +57,11 @@ export type MenuItem = {
 
 export type MenuSection = MenuItem[];
 
+/** Property keys that also work on a hovered or keyboard-highlighted issue. */
+export const PROPERTY_SHORTCUTS = {
+  status: 'S', priority: 'P', assignee: 'A', due: '⇧D', labels: 'L', project: '⇧P', milestone: '⇧M', estimate: '⇧E', cycle: '⇧C',
+} as const;
+
 /** What the menu knows about the issue's team; a missing list is still loading. */
 export type MenuData = {
   states: WorkflowState[];

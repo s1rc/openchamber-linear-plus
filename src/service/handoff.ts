@@ -1,5 +1,6 @@
 // The first message of a build session started from a plan. Pure.
 import { EXTRAS_FENCE } from '../shared/plan-extras.ts';
+import { WORKFLOW_FENCE, type WorkflowAssessment } from '../shared/workflow-fit.ts';
 import type { AgentDefaults, ReviewMode } from './types.ts';
 
 /** The host allows 64,000 characters in a prompt. The plan gets most of that; the rest is framing. */
@@ -16,6 +17,8 @@ export type HandoffPromptInput = {
   plan: string;
   /** Titles of the issues the plan split out: separate work the build leaves alone. */
   splitOut?: string[];
+  /** The plan's checked execution recommendation. Missing means an ordinary build. */
+  workflow?: WorkflowAssessment | null;
 };
 
 export const handoffPrompt = (input: HandoffPromptInput): string => {
@@ -32,7 +35,20 @@ export const handoffPrompt = (input: HandoffPromptInput): string => {
     where.push(`The plan split these parts into separate Linear issues; leave them out of this build: ${split.map((t) => `"${t.replace(/\s+/g, ' ').trim().slice(0, 160)}"`).join(', ')}.`);
   }
   const finish = input.review && input.review.mode !== 'off' ? reviewSteps(input.review.mode, input.identifier, input.review.reviewers) : ['Implement this plan now. Follow its steps in order, run the project\'s tests, and report what changed.'];
-  return [head, '', ...where, '', 'Plan:', '---', body, '---', '', ...finish].join('\n');
+  const execution = input.workflow?.recommendation === 'workflow'
+    ? [
+      `The plan has ${input.workflow.units.length} similar, independent units in this checkout. Use the openchamber_workflow tool for implementation: ${input.workflow.units.map((unit) => JSON.stringify(unit)).join(', ')}.`,
+      'Write one agent task per unit, with the relevant plan steps and a required report of changes and tests. Use parallel only for independent units and preserve every dependency in the plan. Omit agent and model so each workflow agent inherits this build session\'s settings. Do not add a separate acceptance model.',
+      'Call workflow.check first, then workflow.run with the checked script. Show the workflow plan and models and wait for the user\'s approval when OpenChamber asks. If the Workflow tool is unavailable or disabled, say so and build the plan directly instead. When the run reports back, inspect the resulting changes and run the cross-unit checks before finishing.',
+      '',
+    ]
+    : input.workflow?.recommendation === 'lead'
+      ? [
+        'The plan crosses repository or permission boundaries. Do not use Workflow for this build: workflow agents inherit this session\'s folder. Work only in the current repository and leave work assigned to separate issues or repositories out of this build.',
+        '',
+      ]
+      : [];
+  return [head, '', ...where, '', 'Plan:', '---', body, '---', '', ...execution, ...finish].join('\n');
 };
 
 /** The names of the AI reviewers as a sentence part: `CodeRabbit`, or `CodeRabbit and Greptile`. */
@@ -114,8 +130,10 @@ export type PlanPromptInput = {
   issueTitle?: string | null;
   branch: string | null;
   directory: string;
-  /** What the dashboard shows an agent about the issue: status, description, latest comments. */
+  /** What the dashboard shows an agent about the issue: status, description, latest comments and related plans. */
   context: string;
+  /** Confirmed and possible repository scope, confirmed by the user where possible. */
+  repositories?: { name: string; confirmed: boolean }[];
   /** The team's estimate scale, as `scaleText` writes it. Without it the plan gives no estimate block. */
   scale?: string | null;
   /** The plan runs as a lead's child session: its questions go to the lead in its reply, not to the user in a form. */
@@ -132,15 +150,26 @@ const extrasLines = (identifier: string, scale: string | null | undefined): stri
   return [
     `Size the work. ${text} Size by the effort for a coding agent like you (reading, changing and testing the code, and the review rounds), not by a person's days. Give one estimate for ${identifier} as planned, and one for each split-out issue.`,
     '',
-    `If part of the work is better done as a separate issue (it can ship on its own, or it belongs to another area), leave it out of the plan and list it instead. Each one becomes a separate Linear issue in the same team and project, related to ${identifier}. If split-out work belongs to another repository, name that repository in its description. Do not create issues or change estimates yourself: the Linear+ extension does it when this plan finishes. Most plans split nothing.`,
+    `If part of the work needs a separate issue, leave it out of the parent plan and list it instead. Choose its relationship: child when the parent's acceptance criteria require it, including repository-specific implementation; blocks or blockedBy for a dependency outside the parent's own delivery; related only for independent follow-up work. Give every work item one target repository and its own acceptance criteria. Do not create issues or change estimates yourself: Linear+ shows the proposals for review and creates them only when the user clicks Create Work Items. Most plans split nothing.`,
     '',
-    `Put this block just before the closing card, once, with valid JSON (an empty list when nothing is split out):`,
+    `Put this block after the plan, once, with valid JSON (an empty list when nothing is split out):`,
     '```' + EXTRAS_FENCE,
-    '{"estimate": 3, "issues": [{"title": "Short title", "description": "What it is and why, in markdown", "estimate": 2}]}',
+    '{"estimate": 3, "issues": [{"title": "Short title", "description": "What it is and why, in markdown", "relationship": "child", "repository": "gitlab.com/group/repository", "acceptance": "What must be true when this child is done", "estimate": 2}]}',
     '```',
     '',
   ];
 };
+
+/** Evidence Linear+ uses to choose a workflow, a single build, or lead sessions. */
+const workflowLines = (): string[] => [
+  'Assess how the build should run. A workflow fits only at least 3 similar, independent, bounded units that can run in this checkout and each return a clear result. Independent means no unit needs another unit\'s uncommitted output. Similar means the same kind of task and result, not merely several unrelated child issues. A large issue, a strict sequence, or a multi-repository migration alone does not fit.',
+  'Set multiRepo when the work needs another repository, and sameFolder false when any unit needs another checkout or permission boundary. Linear+ applies the rule: multi-repository or cross-folder work uses lead sessions; fewer than 3 suitable units, dependent units, or dissimilar units use a single build.',
+  'Put this evidence block after the plan and any linear-plan block, once, with valid JSON. Name the candidate units, or use an empty list when there are none:',
+  '```' + WORKFLOW_FENCE,
+  '{"units":["First bounded unit","Second bounded unit","Third bounded unit"],"independent":true,"similar":true,"sameFolder":true,"multiRepo":false,"reason":"Why this execution shape fits"}',
+  '```',
+  '',
+];
 
 /** The first message of a plan session: plan only, in the issue's worktree, and stop for review. */
 export const planPrompt = (input: PlanPromptInput): string => {
@@ -157,6 +186,12 @@ export const planPrompt = (input: PlanPromptInput): string => {
     '',
     'Read the code you need, then write a plan: what to change and where, in order, how to test it, and the risks.',
     '',
+    ...(input.repositories?.length ? [
+      `Repository scope: ${input.repositories.map((repo) => `${repo.name} (${repo.confirmed ? 'confirmed' : 'possible'})`).join(', ')}.`,
+      'Write one coordinating plan for this scope. For every repository, name the target directory or files, the exact changes, execution order and dependencies, validation and rollback, and whether an MR is expected. Keep shared coordination and cross-repository checks separate from the repository sections.',
+      'Possible repositories are leads, not settled scope. Ask the user to confirm or reject every possible repository that affects the plan before finishing. Do not assume Linear+ will start builds in the other repositories; name any separate issues the work needs.',
+      '',
+    ] : []),
     'For every sub-issue, blocking issue, related issue, or other issue the plan depends on, include its Linear identifier. If its work belongs to another repository, name that repository too. Linear+ verifies repositories linked from those issues and records them in the written plan and build handoff.',
     '',
     input.child
@@ -164,6 +199,7 @@ export const planPrompt = (input: PlanPromptInput): string => {
       : 'Interview me before writing the plan whenever a meaningful choice is not fully settled by the issue or code. Ask about architecture, behavior, rollout, security and external setup choices, even when you have a recommendation. Present the recommendation with the question, but never treat it as my answer. Ask one question or a small related set at a time, then wait for my answer before continuing. When the interview is done, write the complete plan as a normal message.',
     '',
     ...extrasLines(input.identifier, input.scale),
+    ...workflowLines(),
     'This session only plans. A separate build session, started from the Linear+ extension, will build the plan. So the plan must be your last message, with no question card or form left open, and you must not end with a "go", "build it" or "switch agent" card or offer to build. Do not ask which agent to use. "Open decisions" is only for a genuine unknown that remains after the interview, not for a choice you could have asked about. Never leave a recommendation there as though the user had accepted it. Each genuine unknown needs your recommendation and why it cannot be settled now. If your draft contains an unasked choice under "Open decisions", stop and ask about it instead of sending the plan.',
     '',
     'End that final message with this block, exactly, so the Linear card with the Start build button appears under the plan (it is only a display, not a question):',
