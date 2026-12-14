@@ -117,6 +117,43 @@ export const setCoordination = (identifier: string, state: CoordinationState): P
   return set(`coordinate:${identifier.toUpperCase()}`, state);
 };
 
+/** The coordinator session started for a parent issue, so the card and dialog can follow it. */
+export type CoordinatorRun = { sessionId: string; directory: string; mode: string; at: number };
+
+export const getCoordinatorRun = async (identifier: string): Promise<CoordinatorRun | null> => {
+  const value = await get<Partial<CoordinatorRun>>(`coordinator:${identifier.toUpperCase()}`);
+  return value && typeof value.sessionId === 'string' && value.sessionId && typeof value.directory === 'string' && value.directory.startsWith('/')
+    ? { sessionId: value.sessionId, directory: value.directory, mode: typeof value.mode === 'string' ? value.mode : 'auto', at: typeof value.at === 'number' ? value.at : 0 }
+    : null;
+};
+
+export const setCoordinatorRun = (identifier: string, run: CoordinatorRun): Promise<boolean> =>
+  set(`coordinator:${identifier.toUpperCase()}`, run);
+
+export const clearCoordinatorRun = async (identifier: string): Promise<void> => {
+  try { await host.storage.delete(`coordinator:${identifier.toUpperCase()}`); } catch { /* nothing stored */ }
+};
+
+/**
+ * The empty session that made a prepared child worktree. OpenChamber creates a session to make a worktree, so
+ * Prepare Worktrees leaves one; a plan started in that worktree adopts it instead of leaving a second session.
+ */
+export type PreparedWorktree = { directory: string; sessionId: string };
+
+export const getPreparedWorktree = async (identifier: string): Promise<PreparedWorktree | null> => {
+  const value = await get<Partial<PreparedWorktree>>(`prepared:${identifier.toUpperCase()}`);
+  return value && typeof value.directory === 'string' && value.directory.startsWith('/') && typeof value.sessionId === 'string' && value.sessionId
+    ? { directory: value.directory, sessionId: value.sessionId }
+    : null;
+};
+
+export const setPreparedWorktree = (identifier: string, prepared: PreparedWorktree): Promise<boolean> =>
+  set(`prepared:${identifier.toUpperCase()}`, prepared);
+
+export const clearPreparedWorktree = async (identifier: string): Promise<void> => {
+  try { await host.storage.delete(`prepared:${identifier.toUpperCase()}`); } catch { /* nothing stored */ }
+};
+
 /** Whether Start session also moves the issue to its team's first started status. On unless turned off. */
 export const getStartMoves = async (): Promise<boolean> => (await get<boolean>('pref:start-moves')) !== false;
 export const setStartMoves = (on: boolean) => set('pref:start-moves', on);

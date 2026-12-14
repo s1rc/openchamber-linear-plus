@@ -164,6 +164,16 @@ export const ISSUES = `
   }
 `;
 
+export const PARENT_SUMMARY = `
+  query ParentSummary($id: String!) {
+    issue(id: $id) {
+      id identifier title url
+      state { ${STATE} }
+      children(first: 50) { nodes { id state { type } } }
+    }
+  }
+`;
+
 export const ISSUE_DETAIL = `
   query IssueDetail($id: String!) {
     issue(id: $id) {
@@ -621,7 +631,7 @@ export const markReadMany = (ids: readonly string[]): string => `
 
 /** Every static document, for validation. */
 export const ALL_DOCUMENTS: Record<string, string> = {
-  VIEWER, TEAMS, WORKFLOW_STATES, TEAM_PEOPLE, WORKSPACE_LABELS, PROJECTS, PROJECT_DETAIL, PROJECT_STATUSES, PROJECT_MILESTONES, ISSUE_RELEASES, CUSTOMERS, ISSUE_FAVORITE, SEMANTIC_ISSUES, ISSUES, CHILD_STATES, CHILD_ISSUES, ISSUE_EXTRAS, ISSUE_DETAIL,
+  VIEWER, TEAMS, WORKFLOW_STATES, TEAM_PEOPLE, WORKSPACE_LABELS, PROJECTS, PROJECT_DETAIL, PROJECT_STATUSES, PROJECT_MILESTONES, ISSUE_RELEASES, CUSTOMERS, ISSUE_FAVORITE, SEMANTIC_ISSUES, ISSUES, CHILD_STATES, CHILD_ISSUES, ISSUE_EXTRAS, ISSUE_DETAIL, PARENT_SUMMARY,
   STATUS_COUNTS, STATUS_MINE,
   ISSUES_BY_IDENTIFIER: issuesByIdentifier(['ENG-1', 'ENG-2']),
   ISSUES_BY_KEYS, SLASH_BY_NUMBER, SLASH_SEARCH, MENTION_ISSUE, MENTION_SEARCH, BRANCH_ISSUE, BLOCK_STATES,

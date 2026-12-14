@@ -272,14 +272,16 @@ describe('what the build does after the code', () => {
     expect(steps).toContain('only those: do not reply to, resolve or edit anyone else\'s threads');
     expect(steps).toContain('Never finish while an AI comment is unresolved without telling me why');
   });
-  test('a silent reviewer gets explicit incremental and full review request cards', () => {
+  test('a reviewer that finished or already reviewed is not asked again, and re-reviews use the full command', () => {
     const steps = reviewSteps('auto', 'ENG-5', 'CodeRabbit').join('\n');
-    expect(steps).toContain('Request Review From CodeRabbit');
-    expect(steps).toContain('Request Full Review From CodeRabbit');
-    expect(steps).toContain('@coderabbitai review');
+    expect(steps).toContain('Review finished');
+    expect(steps).toContain('does not re-review already reviewed commits');
+    expect(steps).toContain('Do not post a review command on your own');
     expect(steps).toContain('@coderabbitai full review');
-    expect(steps).toContain('actual username');
-    expect(steps).toContain('Only post a request after I click');
+    expect(steps).toContain('plain review command is a no-op');
+    expect(steps).toContain('say so in your final message instead of requesting it');
+    expect(steps).not.toContain('Request Review From CodeRabbit');
+    expect(steps).not.toContain('Only post a request after I click');
   });
   test('required approvals block the merge card, optional approvals do not, and merging needs a click', () => {
     const steps = reviewSteps('auto', 'ENG-5', '').join('\n');

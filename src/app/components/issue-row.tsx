@@ -27,22 +27,41 @@ type Props = {
   depth?: number;
   /** Not clickable: a choice that has already been made. */
   disabled?: boolean;
+  /** Multi-select is shown only when the list supplies this handler. */
+  checked?: boolean;
+  onToggleCheck?: (issue: Issue, checked: boolean) => void;
   onOpen: (issue: Issue) => void;
 };
 
-export const IssueRow = ({ issue, selected, cursor, properties = ALL_PROPERTIES, hideProject, compact, subIssues, extras, depth = 0, disabled, onOpen }: Props) => (
-  <button
-    type="button"
+export const IssueRow = ({ issue, selected, cursor, properties = ALL_PROPERTIES, hideProject, compact, subIssues, extras, depth = 0, disabled, checked, onToggleCheck, onOpen }: Props) => (
+  <div
     class="lin-issue-row"
+    role="button"
+    tabIndex={disabled ? -1 : 0}
     aria-selected={selected ? 'true' : 'false'}
-    disabled={disabled}
+    aria-disabled={disabled ? 'true' : undefined}
     data-cursor={cursor ? 'true' : 'false'}
     data-issue={issue.identifier}
+    data-checked={checked ? 'true' : undefined}
     data-depth={depth || undefined}
     style={depth ? { paddingLeft: `${8 + depth * 22}px` } : undefined}
-    onClick={() => onOpen(issue)}
+    onClick={() => { if (!disabled) onOpen(issue); }}
+    onKeyDown={(event) => {
+      if (event.target !== event.currentTarget || disabled) return;
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(issue); }
+    }}
     title={issue.title}
   >
+    {onToggleCheck && (
+      <input
+        type="checkbox"
+        class="lin-select-box"
+        aria-label={`Select ${issue.identifier}`}
+        checked={checked ?? false}
+        onClick={(event) => event.stopPropagation()}
+        onChange={(event) => onToggleCheck(issue, event.currentTarget.checked)}
+      />
+    )}
     {properties.has('priority') || compact ? <PriorityGlyph priority={issue.priority} /> : null}
     {properties.has('id') || compact ? <span class="lin-issue-key sui-mono">{issue.identifier}</span> : null}
     {properties.has('status') || compact ? <StatusGlyph type={issue.state.type} color={issue.state.color} teamId={issue.team.id} stateId={issue.state.id} /> : null}
@@ -57,5 +76,5 @@ export const IssueRow = ({ issue, selected, cursor, properties = ALL_PROPERTIES,
       : <span class="lin-avatar-empty" aria-label="No assignee" />)}
     {!compact && properties.has('created') && <span class="lin-meta-created sui-small sui-muted" title="Created">{shortDate(issue.createdAt)}</span>}
     {!compact && properties.has('updated') && <span class="lin-meta-updated sui-small sui-muted" title="Updated">{shortDate(issue.updatedAt)}</span>}
-  </button>
+  </div>
 );

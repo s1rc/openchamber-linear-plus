@@ -7,9 +7,10 @@ import { planningStateOf, startedStateOf, teamScale, worktreeOnBranch } from './
 import { scaleText } from './plan-extras.ts';
 import { applyScopePreference, discoverIssuePlanning, planningCacheKey, planningContext } from './planning-scope.ts';
 import { load } from './cache.ts';
-import { getLeadMode, getScopePreference } from './storage.ts';
+import { clearPreparedWorktree, getLeadMode, getPreparedWorktree, getScopePreference } from './storage.ts';
 import type { IssueDetail, WorkflowState } from './types.ts';
 import { updateIssue, writeErrorText } from './writes.ts';
+import { nameWorktree } from './worktree-name.ts';
 
 export type StartOptions = {
   /** Work in a new worktree on the issue's branch. Ignored when `existing` is given. */
@@ -28,7 +29,7 @@ export type StartOptions = {
   model?: string;
   /** Start plan: run it under a lead session. Without it, the setting in Settings decides. */
   lead?: boolean;
-  /** Start plan with a lead: the session made with `existing` earlier, to send the plan step to instead of a new lead. */
+  /** Start plan: reuse an unfinished session in `existing`. With `lead`, that session is the lead instead. */
   existingSession?: string | null;
 };
 
@@ -41,7 +42,8 @@ export const startSessionFor = async (issue: IssueDetail, options: StartOptions)
   const result = await host.startSession({
     providerId: 'linear-dashboard',
     id: issue.identifier,
-    title: `${issue.identifier} ${issue.title}`,
+    // The host writes the session title as `<linked item id> <title>`, so the title here is the issue's own.
+    title: issue.title,
     url: issue.url,
     kind: 'issue',
     text: issueContext(issue),
@@ -51,7 +53,14 @@ export const startSessionFor = async (issue: IssueDetail, options: StartOptions)
     // closes the frame that is about to write it. Callers open it last, with `openStartedSession`.
     navigation: 'preserve',
   });
-  if (result.sessionId === null) return { started: false, directory: result.directory };
+  // A new worktree is named after the issue, which is the name the sidebar shows for it. The SDK names the
+  // branch and the folder only, never that title, so the service writes it.
+  const made = options.worktree && !options.existing ? result.worktree?.directory ?? null : null;
+  if (result.sessionId === null) {
+    if (made) await nameWorktree({ identifier: issue.identifier, title: issue.title, directory: made, force: true });
+    return { started: false, directory: result.directory };
+  }
+  if (made) await nameWorktree({ identifier: issue.identifier, title: issue.title, directory: made, sessionId: result.sessionId, force: true });
   const target = options.state ?? startedStateOf(issue, issue.team.states.nodes);
   const { moved, moveError } = await moveAfterStart(issue, target, options.move);
   return { started: true, sessionId: result.sessionId, target, moved, moveError };
@@ -98,7 +107,7 @@ export const startPlanFor = async (issue: IssueDetail, options: StartOptions): P
     const made = await host.startSession({
       providerId: 'linear-dashboard',
       id: issue.identifier,
-      title: `${issue.identifier} ${issue.title}`,
+      title: issue.title,
       url: issue.url,
       kind: 'issue',
       data: { issueId: issue.id, identifier: issue.identifier },
@@ -110,6 +119,21 @@ export const startPlanFor = async (issue: IssueDetail, options: StartOptions): P
     if (!directory) return { started: false, directory: '', error: 'The host did not say which folder the session is in.' };
     if (lead) leadSession = made.sessionId;
   }
+  if (lead && !leadSession && directory) {
+    // Prepare Worktrees made this worktree with an empty session. Use that one for the plan rather than leaving
+    // it behind beside a second session.
+    const prepared = await getPreparedWorktree(issue.identifier).catch(() => null);
+    if (prepared && trimSlash(prepared.directory) === trimSlash(directory)) {
+      const project = await projectForDirectory(directory);
+      const sessions = project ? (await host.listSessions(project.id).catch(() => null))?.sessions ?? [] : [];
+      if (sessions.some((session) => session.id === prepared.sessionId && session.archivedAt === null)) {
+        leadSession = prepared.sessionId;
+        await clearPreparedWorktree(issue.identifier);
+      } else if (project) {
+        await clearPreparedWorktree(issue.identifier);
+      }
+    }
+  }
   let sessionId: string;
   try {
     // The team's scale goes with the plan, so it ends with an estimate on it.
@@ -117,8 +141,13 @@ export const startPlanFor = async (issue: IssueDetail, options: StartOptions): P
     sessionId = (await requestPlan({
       identifier: issue.identifier, directory, issueTitle: issue.title, context: prepared.context, scale, repositories: prepared.repositories,
       ...(options.model ? { model: options.model } : {}),
+      ...(!lead && options.existingSession ? { sessionId: options.existingSession } : {}),
       ...(lead ? { lead: leadSession ?? true, leadTitle: `${issue.identifier} ${issue.title}` } : {}),
     })).sessionId;
+    if (options.existingSession) {
+      const adopted = await getPreparedWorktree(issue.identifier).catch(() => null);
+      if (adopted?.sessionId === options.existingSession) await clearPreparedWorktree(issue.identifier);
+    }
   } catch (error) {
     return { started: false, directory, error: error instanceof Error ? error.message : String(error), ...(leadSession ? { session: leadSession } : {}) };
   }

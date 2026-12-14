@@ -6,6 +6,7 @@ import { Marked } from 'marked';
 import { useMemo } from 'preact/hooks';
 import { host } from './host.ts';
 import { taskMarkers } from './tasks.ts';
+import { renderCollapsibles } from './collapsible.ts';
 
 const ISSUE_LINK = /^https:\/\/linear\.app\/[^/]+\/issue\/([A-Za-z][A-Za-z0-9]{0,6}-\d+)/i;
 const CHANGE_LINK = /\/-\/merge_requests\/(\d+)|github\.com\/[^/]+\/[^/]+\/pull\/(\d+)/;
@@ -14,8 +15,8 @@ const CHANGE_LINK = /\/-\/merge_requests\/(\d+)|github\.com\/[^/]+\/[^/]+\/pull\
 const marked = new Marked({ gfm: true, breaks: true, renderer: { checkbox: ({ checked }) => `<span data-task-box="${checked ? 'x' : ''}"></span>` } });
 
 export const toHtml = (source: string): { html: string; tasks: number } => {
-  const html = marked.parse(source, { async: false }) as string;
-  const clean = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input'], FORBID_ATTR: ['style'] });
+  const html = renderCollapsibles(source, (chunk) => marked.parse(chunk, { async: false }) as string);
+  const clean = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'form', 'input'], FORBID_ATTR: ['style'], ADD_TAGS: ['details', 'summary'] });
   const template = document.createElement('template');
   template.innerHTML = clean;
   for (const link of template.content.querySelectorAll('a')) {

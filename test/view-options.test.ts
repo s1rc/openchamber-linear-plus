@@ -54,8 +54,8 @@ describe('option layers', () => {
       }
     }
   });
-  test('sub-teams are included and sub-issues nest when they match, as in Linear', () => {
-    expect(factoryOptions('list')).toMatchObject({ showSubTeams: true, nested: 'matching' });
+  test('sub-teams are included and a sub-issue in another status keeps its group under its parent, as in Linear', () => {
+    expect(factoryOptions('list')).toMatchObject({ showSubTeams: true, nested: 'all' });
   });
   test('later layers win, key by key', () => {
     const merged = resolveOptions('list', { grouping: 'assignee', reverse: true }, { grouping: 'priority' });

@@ -15,6 +15,15 @@ describe('pickBuildSource', () => {
     expect(pickBuildSource([session('a')], 'ENG-5')?.sessionId).toBe('a');
     expect(pickBuildSource([session('a')], 'eng-5')?.sessionId).toBe('a');
   });
+  test('a session started for one issue is not another issue it was linked to', () => {
+    const parent = session('p', {
+      items: [{ id: 'linear-dashboard:NIL-902', data: { identifier: 'NIL-902' } }],
+      links: [{ title: 'INF-4584', url: 'https://linear.app/a/issue/INF-4584/x', kind: 'issue', linkedAt: 2 }],
+    });
+    expect(pickBuildSource([parent], 'INF-4584')).toBeNull();
+    expect(pickBuildSource([parent], 'NIL-902')?.sessionId).toBe('p');
+  });
+
   test('a session linked by an issue link counts too', () => {
     const linked = session('b', { items: [], links: [{ title: 'ENG-5', url: 'https://linear.app/a/issue/ENG-5/x', kind: 'issue', linkedAt: 1 }] });
     expect(pickBuildSource([linked], 'ENG-5')?.sessionId).toBe('b');

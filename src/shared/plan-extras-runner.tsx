@@ -1,5 +1,5 @@
 // Mounted in the Work Status section and the dashboard: estimate-only plans can still write automatically.
-// Plans with work items wait for Review Work Items in the issue's Planning card. A failure shows with Retry.
+// Plans with work items wait for Review Work Items in the issue's Plan & Build card. A failure shows with Retry.
 import { toast } from '@openchamber-ext/shared-ui';
 import { useEffect, useState } from 'preact/hooks';
 import { invalidate, useQuery } from './cache.ts';

@@ -35,6 +35,10 @@ export const handoffPrompt = (input: HandoffPromptInput): string => {
     where.push(`The plan split these parts into separate Linear issues; leave them out of this build: ${split.map((t) => `"${t.replace(/\s+/g, ' ').trim().slice(0, 160)}"`).join(', ')}.`);
   }
   const finish = input.review && input.review.mode !== 'off' ? reviewSteps(input.review.mode, input.identifier, input.review.reviewers) : ['Implement this plan now. Follow its steps in order, run the project\'s tests, and report what changed.'];
+  const amendment = [
+    'If new evidence means the plan itself must change, stop and report the evidence to the user or coordinator. Do not implement an unrecorded amendment. The plan must be amended and written to the issue before you continue.',
+    '',
+  ];
   const execution = input.workflow?.recommendation === 'workflow'
     ? [
       `The plan has ${input.workflow.units.length} similar, independent units in this checkout. Use the openchamber_workflow tool for implementation: ${input.workflow.units.map((unit) => JSON.stringify(unit)).join(', ')}.`,
@@ -48,7 +52,7 @@ export const handoffPrompt = (input: HandoffPromptInput): string => {
         '',
       ]
       : [];
-  return [head, '', ...where, '', 'Plan:', '---', body, '---', '', ...execution, ...finish].join('\n');
+  return [head, '', ...where, '', 'Plan:', '---', body, '---', '', ...execution, ...amendment, ...finish].join('\n');
 };
 
 /** The names of the AI reviewers as a sentence part: `CodeRabbit`, or `CodeRabbit and Greptile`. */
@@ -65,7 +69,6 @@ export const reviewerNames = (reviewers: string | undefined): string[] => {
 export const reviewSteps = (mode: ReviewMode, identifier: string, reviewers: string | undefined): string[] => {
   const names = reviewerNames(reviewers);
   const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]!;
-  const requestLabels = names.map((name) => `"Request Review From ${name}" and "Request Full Review From ${name}"`).join('; ');
   const open = mode === 'auto'
     ? `2. Commit with a message that starts with ${identifier}, push this branch, and open a merge request (or pull request) assigned to me, with a title that starts with "${identifier}:" and a link to the Linear issue. I authorize these three steps.`
     : '2. Commit, push and open the merge request the way you normally offer them: show me those options and wait for my choice. Once the merge request exists, keep going without asking except for the review-request, decision and merge cards below.';
@@ -76,10 +79,10 @@ export const reviewSteps = (mode: ReviewMode, identifier: string, reviewers: str
     open,
     '3. Watch the merge request\'s pipeline until it passes or fails: check it about once a minute with a short sleep, for at most 20 minutes. Fix failures you caused, push, and watch again.',
     `4. Read every unresolved review comment written by ${who} (AI reviewers) on the merge request. Match the configured name or the bot account's username; CodeRabbit can use an instance-specific bot account. For each comment, fix it, or if you disagree, say why in a reply. You may reply to and resolve the threads those AI reviewers started, and only those: do not reply to, resolve or edit anyone else's threads.`,
-    `5. After each push, wait up to 15 minutes for ${who} and the pipeline to run again, then handle any new AI comments the same way. If a reviewer has not responded when the wait ends, stop watching and show me one card per unanswered reviewer, with its two buttons (${requestLabels}) and "Cancel". Only post a request after I click its button. For CodeRabbit the commands are @coderabbitai review and @coderabbitai full review; when its existing MR comments use a different bot username, mention that actual username instead, keeping review or full review as the command. For another reviewer, use its documented equivalent commands. After a request, watch again. Cancel leaves the review unrequested and continues to step 7. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
+    `5. After each push, wait up to 15 minutes for ${who} and the pipeline to run again, then handle any new AI comments the same way. A reviewer that answers "Review finished", "already reviewed" or that it does not re-review already reviewed commits has nothing new for this push: stop asking it, treat its threads as done, and go on. Do not post a review command on your own; a reviewer that reviews on push already has it, and repeating the plain review command is a no-op when there are no new commits. If I ask for a re-review, use the reviewer's full-review command, which re-reads every commit: for CodeRabbit that is @coderabbitai full review, and when its comments come from an instance bot account, that account's username instead. If a reviewer stays silent, say so in your final message instead of requesting it. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
     '6. If a comment needs a decision from me, ask me. When I answer, apply it, push, and go back to step 5: close out any new AI comments before you finish. Never finish while an AI comment is unresolved without telling me why.',
     '7. When the pipeline is green and no AI thread is unresolved, read the merge request\'s approval rules and merge status. If any required approval is outstanding, watch the merge request for changes and check again when it changes. Optional approvals never block. Do not offer a merge while a required approval is outstanding.',
-    '8. When every required approval is satisfied (zero required approvals counts) and the merge request is mergeable, stop watching and show me one card with "Merge" and "Cancel". Do not merge unless I click Merge; that click authorizes the merge. Cancel leaves the merge request unmerged. If it is not mergeable, report the blocker instead of showing the card. Finish with one message: the merge request link, pipeline status, approval and merge state, and a list of the AI comments you fixed, replied to or left for me.',
+    '8. When every required approval is satisfied (zero required approvals counts) and the merge request is mergeable, stop watching and show me one card with "Merge" and "Cancel". Do not merge unless I click Merge; that click authorizes the merge. Cancel leaves the merge request unmerged. If it is not mergeable, report the blocker instead of showing the card. Finish with one message: the merge request link, pipeline status, approval and merge state, a list of the AI comments you fixed, replied to or left for me, and any reviewer that stayed silent.',
   ];
 };
 
@@ -224,6 +227,16 @@ const childCall = (directory: string, title: string, choice: ChildChoice, marker
   `- prompt: everything between the ${marker} START and ${marker} END lines at the end of this message, word for word, without those two lines`,
 ];
 
+/** Reuses the empty session Prepare Worktrees made, with the plan agent and model the folder configured. */
+const pendingPlanCall = (sessionId: string, choice: ChildChoice): string[] => [
+  'Call the openchamber tool with action session.send and these fields:',
+  `- sessionId: ${JSON.stringify(sessionId)}`,
+  `- agent: ${JSON.stringify(choice.agent)}`,
+  ...(choice.model ? [`- model: ${JSON.stringify(choice.model)}`] : []),
+  '- returnResult: true',
+  '- prompt: everything between the PLAN PROMPT START and PLAN PROMPT END lines at the end of this message, word for word, without those two lines',
+];
+
 const titled = (identifier: string, issueTitle: string | null | undefined) =>
   `${identifier}${issueTitle ? ` (${issueTitle.replace(/\s+/g, ' ').trim().slice(0, 160)})` : ''}`;
 
@@ -270,3 +283,128 @@ export const leadBuildPrompt = (input: HandoffPromptInput & { choice: ChildChoic
   handoffPrompt(input),
   'BUILD PROMPT END',
 ].join('\n');
+
+/** The Write plans to Linear button: the coordinator collects its run's current plans and writes them, with findings. */
+export const syncPlansPrompt = (identifier: string): string => [
+  `The user clicked Write plans to Linear for ${identifier}. Do this now for the parent and every child in this run.`,
+  '',
+  '1. Read each child\'s existing plan session and use its latest finished plan, including any amended plan. Read your dispatched build reports for verified findings and plan adjustments. Do not invent a plan where none is finished.',
+  '2. Write the current plan, relevant verified findings, and plan adjustments to the parent and each child issue. Preserve the rest of each description. Replace an existing `## Plan` section instead of appending a duplicate. Put findings and adjustments under clear headings. For a plan over 6,500 characters, use a concise description section and a linked full-plan document with the complete text. If an issue is already current, do not rewrite it.',
+  '3. Reply with one line per issue: written, already current, skipped because no finished plan exists, or failed, with the issue link.',
+  '',
+  'This click authorizes writes to the parent and child Linear issues only. Do not edit code, change issue statuses, start or restart builds, or create merge requests.',
+].join('\n');
+
+/** The three levels a coordinator can run: plans only, builds with plans ready, or both. */
+export type CoordinatorMode = 'plan' | 'build' | 'auto';
+
+export type CoordinatorChild = {
+  identifier: string;
+  issueTitle?: string | null;
+  /** The parent issue's own work, not a child: its build is step 0 of the run. */
+  self?: boolean;
+  directory: string;
+  branch: string | null;
+  dependsOn: string[];
+  /** Set when a plan is ready: the coordinator reads it from this session instead of planning. */
+  planSessionId?: string | null;
+  planSessionTitle?: string | null;
+  /** An existing plan session with no finished plan: empty, running, or waiting. Reused, never duplicated. */
+  pendingPlanSessionId?: string | null;
+  /** The first message for a plan session the coordinator starts, between the plan markers. */
+  planPrompt?: string | null;
+  /** The build text, with `{{PLAN}}` where the plan goes, between the build markers. */
+  buildPrompt?: string | null;
+  /** A build that already exists for this child: the coordinator adopts it instead of starting another. */
+  buildSessionId?: string | null;
+  /** Where that build stands, as the dialog last recorded it. */
+  buildState?: string | null;
+  /** The agent and model its plan and build sessions start with, from the folder's settings. */
+  planChoice?: ChildChoice;
+  buildChoice?: ChildChoice;
+};
+
+export type CoordinatorInput = {
+  parent: { identifier: string; issueTitle?: string | null; directory: string };
+  mode: CoordinatorMode;
+  /** Children in the order they may start. */
+  children: CoordinatorChild[];
+};
+
+/** One coordinator instruction: no edits, questions relayed, dependency order, what each level does. */
+const coordinatorRules = (mode: CoordinatorMode): string[] => {
+  const plan = mode !== 'build';
+  const build = mode !== 'plan';
+  return [
+    'Rules that hold for every child:',
+    '- You never plan, build, run commands or edit files yourself. Each child issue goes to its own session, and you check what it hands back.',
+    '- Create a child session only with the openchamber tool, action session.create, exactly as written for that child: ownWork true, the directory, title, agent and model, and the prompt between its marker lines. Never start the same child twice.',
+    '- When an unfinished plan session is named below, reuse that session with session.send exactly as written. Never leave it beside a second plan session for the same child.',
+    '- A child that already has a build session is adopted, never started again: read its state and its last reply, report it, and use session.send when the user asks it to continue.',
+    '- A child\'s questions come to you. Ask the user every question exactly as the child wrote it and wait. Never answer a child\'s question yourself, even when the issue or code seems to answer it. Send the user\'s answer back with session.send, and keep relaying until the child has no more questions.',
+    '- Check every answer: what changed and where, the tests and checks it ran and what they showed, and anything left. An answer without that proof, or with work left, goes back to the child as unfinished.',
+    '- Before starting each build, write the checked plan to the child\'s Linear issue. Check the description first: replace its `## Plan` section if present, otherwise append one, and never append a duplicate. Include related repositories when the plan names other issues. If the plan is over 6,500 characters, use a concise description section and create a linked full-plan document with the complete text. If the same plan is already written, skip the write. Use the Linear tools (`save_issue`, and `save_document` for the full plan). The user authorized this plan write when starting the run.',
+    '- If new evidence changes an earlier plan\'s scope, sequence, files, ownership or validation, stop the affected build. Send the evidence to that child\'s existing plan session and ask for the full amended plan. Check it, write it to the issue as above, then resume or start the build with the amended plan. Never treat a material plan change as an informal build deviation.',
+    '- A child starts only after the children it depends on are done. On a failure, start none of its dependents: report the failure and wait for the user.',
+    plan && build
+      ? '- For each child in the order below: start its plan if it has none, relay its questions, check the plan, then start its build from that plan. Finish one child before the next.'
+      : plan
+        ? '- Start each child\'s plan in the order below, relay its questions, and check the plan. Skip a child whose plan is already ready and say so; do not start a build, even when a plan looks ready.'
+        : '- Start each child\'s build in the order below from its ready plan. Do not plan anything.',
+    '- If the user later names one child or one step, do exactly that and report, leaving the other children where they are. Anything already started is not started again.',
+    '- Keep the run visible: your reply after each step says which child is running, which is done, and what comes next. The user can ask for status at any time; answer with one line per child and its session.',
+    '- When the run is done, reply with one line per child: its state, what changed, and the merge request link when there is one.',
+  ];
+};
+
+/**
+ * The first message of a coordinator session: it owns the child issues in their own worktrees, plans and builds
+ * as the level says, and reports to the one chat the user talks to.
+ */
+export const coordinationPrompt = (input: CoordinatorInput): string => {
+  const child = (entry: CoordinatorChild): string[] => {
+    const lines = [
+      `### ${entry.identifier}${entry.self ? ' (the parent issue itself)' : ''}${entry.issueTitle ? `: ${entry.issueTitle.replace(/\s+/g, ' ').trim().slice(0, 160)}` : ''}`,
+      `Worktree: ${entry.directory}${entry.branch ? `, branch ${entry.branch}` : ''}.`,
+      entry.dependsOn.length ? `Start only after these are done: ${entry.dependsOn.join(', ')}.` : 'Depends on nothing.',
+    ];
+    const ready = entry.planSessionId?.trim();
+    if (input.mode === 'build' && !ready) lines.push('No plan is ready for this child; leave it out of this run and say so in your report.');
+    if (ready) lines.push(`Its plan is ready in session ${ready}. Read it with session.messages, sessionId ${ready}, lastAssistant true. Do not plan it again.`);
+    if (input.mode !== 'build' && !ready && entry.planPrompt?.trim()) {
+      const pending = entry.pendingPlanSessionId?.trim();
+      if (pending) {
+        lines.push(
+          '',
+          `Its plan session ${pending} already exists in this worktree but has no finished plan. Do not create another plan session. Read its state with session.status and its messages with session.messages, sessionId ${pending}. If it is busy, wait for its answer. If it is waiting for an answer, relay its question. If it already holds a finished plan, use that plan and skip the send.`,
+          'If it is idle without a finished plan, start or continue the plan in that same session:',
+          ...pendingPlanCall(pending, entry.planChoice ?? { agent: 'plan' }),
+          '', 'PLAN PROMPT START', entry.planPrompt.trim(), 'PLAN PROMPT END',
+        );
+      } else {
+        lines.push('', 'Start its plan session:', ...childCall(entry.directory, `${entry.identifier} plan`, entry.planChoice ?? { agent: 'plan' }, 'PLAN PROMPT'), '', 'PLAN PROMPT START', entry.planPrompt.trim(), 'PLAN PROMPT END');
+      }
+    }
+    const existingBuild = entry.buildSessionId?.trim();
+    if (existingBuild) {
+      lines.push('', `Its build already exists in session ${existingBuild}${entry.buildState ? ` (${entry.buildState})` : ''}. Adopt it: do not start another. Read its state with session.status and its last reply with session.messages, sessionId ${existingBuild}, lastAssistant true, then report it. You are messaged automatically when it finishes a turn. Continue it with session.send and returnResult true, so its next answer comes back to you, only when the user asks.`);
+    }
+    if (entry.self && !existingBuild && entry.buildPrompt?.trim()) {
+      lines.push('', `Before starting its build, look for a session titled \`${entry.identifier} build\` in its directory with session.list. If one exists, adopt it instead of creating another.`);
+    }
+    if (input.mode !== 'plan' && !existingBuild && entry.buildPrompt?.trim()) {
+      lines.push('', 'Start its build session once its plan is ready:', ...childCall(entry.directory, `${entry.identifier} build`, entry.buildChoice ?? { agent: 'build' }, 'BUILD PROMPT'), '', 'Wherever the build text says {{PLAN}}, put the plan in full, word for word, as it was handed to you. Do not shorten it.', '', 'BUILD PROMPT START', entry.buildPrompt.trim(), 'BUILD PROMPT END');
+    }
+    return lines;
+  };
+  return [
+    `You coordinate the child work of Linear issue ${titled(input.parent.identifier, input.parent.issueTitle)} in ${input.parent.directory}. The user talks to you for all of it.`,
+    '',
+    ...coordinatorRules(input.mode),
+    '',
+    'Child order:',
+    ...input.children.map((entry) => `- ${entry.identifier}${entry.dependsOn.length ? ` after ${entry.dependsOn.join(', ')}` : ''}`),
+    '',
+    ...input.children.flatMap((entry) => [...child(entry), '']),
+  ].join('\n');
+};

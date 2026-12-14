@@ -17,12 +17,15 @@ describe('nestIssues', () => {
   test('matching: a child whose parent is in another group stands alone', () => {
     expect(layout(nestIssues([issue('C3', 'Q'), issue('Y')], 'matching', [...todo, issue('C3', 'Q'), issue('Y')]))).toEqual(['C3', 'Y']);
   });
-  test('all: a child leaves its own group and shows under its parent in the parent\'s group', () => {
+  test('all: a child in another group keeps its place, with the parent repeated above it', () => {
     const parentGroup = [issue('P')];
     const childGroup = [issue('C1', 'P')];
     const shown = [...parentGroup, ...childGroup];
-    expect(layout(nestIssues(parentGroup, 'all', shown))).toEqual(['P', '-C1']);
-    expect(layout(nestIssues(childGroup, 'all', shown))).toEqual([]);
+    expect(layout(nestIssues(parentGroup, 'all', shown))).toEqual(['P']);
+    expect(layout(nestIssues(childGroup, 'all', shown))).toEqual(['P', '-C1']);
+  });
+  test('all: a child in the same group nests once, with no second parent row', () => {
+    expect(layout(nestIssues([issue('P'), issue('C1', 'P')], 'all', [issue('P'), issue('C1', 'P')]))).toEqual(['P', '-C1']);
   });
   test('all: sub-issues the view left out show under their parent', () => {
     const extra = new Map([['P', [issue('HIDDEN', 'P')]]]);

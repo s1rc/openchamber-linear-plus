@@ -22,7 +22,7 @@ export const repositoryName = (repo: Repo): string => `${repo.host}/${repo.path}
 
 /** A repository URL or host/path entered by the user. */
 export const normalizeRepository = (value: string): Repo | null => {
-  const text = value.trim().replace(/[),.;:!?\]}]+$/g, '');
+  const text = value.trim().replace(/[),.;:!?\][(){}]+$/g, '');
   if (!text) return null;
   return repositoryFromIssueUrl(/^https?:\/\//i.test(text) ? text : `https://${text}`);
 };
@@ -36,6 +36,12 @@ export const repositoriesInText = (text: string): Repo[] => {
     if (repo) found.set(repositoryName(repo), repo);
   }
   return [...found.values()];
+};
+
+const mentionsName = (text: string, name: string): boolean => {
+  if (!name) return false;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, 'i').test(text);
 };
 
 const addRepository = (found: Map<string, ScopedRepository>, repo: Repo, confirmed: boolean, source: ScopeSource) => {
@@ -104,6 +110,22 @@ export const discoverIssuePlanning = async (issue: IssueDetail): Promise<Plannin
   for (const repo of repositoriesInText(issue.description ?? '')) addRepository(found, repo, false, { label: `${issue.identifier} description`, url: issue.url });
   for (const comment of issue.comments.nodes) {
     for (const repo of repositoriesInText(comment.body)) addRepository(found, repo, false, { label: `${issue.identifier} comment`, url: comment.url });
+  }
+  // A repository named without a URL ("inflcr-helm main 2b81543") still names one. Match bare names against
+  // the repositories of registered OpenChamber projects, so a new issue that describes its repo is understood.
+  try {
+    const { loadRegisteredProjects } = await import('./coordinated-builds.ts');
+    const projects = await loadRegisteredProjects();
+    const ownText = [issue.title, issue.description ?? '', ...issue.comments.nodes.map((comment) => comment.body)].join('\n');
+    for (const project of projects) {
+      if (!project.repository) continue;
+      const slash = project.repository.indexOf('/');
+      if (slash <= 0) continue;
+      const repo: Repo = { host: project.repository.slice(0, slash), path: project.repository.slice(slash + 1) };
+      if (mentionsName(ownText, repo.path.split('/').pop() ?? '')) addRepository(found, repo, false, { label: `${issue.identifier} text`, url: issue.url });
+    }
+  } catch {
+    // Without the project list, URL detection still works.
   }
 
   const identifiers = relatedIdentifiers(issue);

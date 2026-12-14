@@ -30,6 +30,7 @@ import {
   issueOwnerKey, openIssueFor, PlaceKey, saveFilters, saveOptions, saveTab, saveUserDefaults, savedFiltersFor, savedOptionsFor, tabFor, userDefaults, WorktreeKey,
 } from '../view-state.ts';
 import { Board } from './board.tsx';
+import { BulkActionDialog } from './bulk-action-dialog.tsx';
 import { GroupIcon } from './group-icon.tsx';
 import { usePaneIssue } from '../issue-pane.tsx';
 import { IssueRow } from './issue-row.tsx';
@@ -97,6 +98,8 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     remember(mode, next);
   };
   const setMode = (nextMode: Mode) => {
+    setSelectedIds(new Set());
+    setBulkOpen(false);
     const saved = savedOptionsFor(placeKey, listKey);
     const next = resolveOptions(nextMode, userDefaults(nextMode), saved?.[nextMode]);
     setShape({ mode: nextMode, options: next });
@@ -145,6 +148,8 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
   // The open issue is drawn by the shell's pane, the same from every view (src/app/issue-pane.tsx).
   const [openId, setOpenId] = usePaneIssue(placeKey, listKey, origin);
   const [cursorId, setCursorId] = useState<string | null>(() => openIssueFor(placeKey, issueOwnerKey(worktree, listKey)));
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!openId && cursorId) root.current?.querySelector(`[data-issue="${cursorId}"]`)?.scrollIntoView({ block: 'center' });
@@ -181,6 +186,16 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     for (const [parent, children] of childIssues.data ?? []) map.set(parent, children.filter((c) => !have.has(c.id)));
     return map;
   }, [childIssues.data, loadedIds]);
+  const selectedIssues = useMemo(
+    () => [...loaded, ...[...extraChildren.values()].flat()].filter((issue) => selectedIds.has(issue.id)),
+    [loaded, extraChildren, selectedIds],
+  );
+  const toggleCheck = (issue: Issue, checked: boolean) => setSelectedIds((current) => {
+    const next = new Set(current);
+    if (checked) next.add(issue.id); else next.delete(issue.id);
+    return next;
+  });
+  const clearSelection = () => setSelectedIds(new Set());
 
   const people = useMemo(() => {
     const map = new Map<string, string>();
@@ -204,6 +219,14 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     return orderIssues(matching, options);
   }, [loaded, options, search, assignee, priority, label, status, viewerId]);
 
+  const allShownSelected = shown.length > 0 && shown.every((issue) => selectedIds.has(issue.id));
+  const toggleAllShown = () => setSelectedIds((current) => {
+    const next = new Set(current);
+    for (const issue of shown) {
+      if (allShownSelected) next.delete(issue.id); else next.add(issue.id);
+    }
+    return next;
+  });
   const properties = useMemo(() => new Set(options.properties), [options.properties]);
   const hideProject = !showProject || options.grouping === 'project' || options.subGrouping === 'project';
   // Empty groups are made from the teams in scope plus the teams of what loaded, and from the people, labels
@@ -232,7 +255,8 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === 'Escape') {
-        if (openId) setOpenId(null);
+        if (selectedIds.size) clearSelection();
+        else if (openId) setOpenId(null);
         else if (optionsOpen) setOptionsOpen(false);
         return;
       }
@@ -259,6 +283,16 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
         }
         return;
       }
+      if (event.key === 'x' && !openId) {
+        const target = root.current?.querySelector<HTMLElement>('[data-issue]:hover')?.dataset.issue ?? cursorId;
+        const issue = target ? findIssue(target) : undefined;
+        if (issue) {
+          event.preventDefault();
+          setCursorId(issue.identifier);
+          toggleCheck(issue, !selectedIds.has(issue.id));
+        }
+        return;
+      }
       const key = event.code.startsWith('Key') ? event.code.slice(3) : event.key;
       const property = Object.entries(PROPERTY_SHORTCUTS).find(([, shortcut]) => isShortcut(shortcut, key, event.shiftKey))?.[0];
       const target = root.current?.querySelector<HTMLElement>('[data-issue]:hover')?.dataset.issue
@@ -276,7 +310,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [visible, cursorId, openId, optionsOpen, creating, moving, deleting, prompt, relation]);
+  }, [visible, cursorId, openId, optionsOpen, creating, moving, deleting, prompt, relation, selectedIds]);
 
   const wide = ctx.surface === 'page';
   const activeFilters = [assignee !== 'any', priority !== 'any', label !== 'any', status !== 'any', states === 'open' && !customActive && showClosed, Boolean(inMilestone)].filter(Boolean).length;
@@ -367,6 +401,9 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
           }}
         />
       )}
+      {bulkOpen && selectedIssues.length > 0 && (
+        <BulkActionDialog issues={selectedIssues} onClose={() => setBulkOpen(false)} onDone={clearSelection} />
+      )}
       {creating && (
         <CreateIssueDialog
           teamIds={seedTeams}
@@ -393,7 +430,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
 
   const error = list.error instanceof LinearError ? list.error : list.error ? new LinearError('network', String(list.error)) : null;
 
-  const rowsOf = (issues: Issue[]) => nestIssues(issues, options.nested, shown, extraChildren).map(({ issue, depth }) => (
+  const rowItems = (issues: Issue[]) => nestIssues(issues, options.nested, shown, extraChildren).map(({ issue, depth }) => (
     <IssueRow
       key={issue.id}
       issue={issue}
@@ -404,6 +441,8 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
       hideProject={hideProject}
       subIssues={childCounts.data?.get(issue.id)}
       extras={extras.data?.get(issue.id)}
+      checked={selectedIds.has(issue.id)}
+      onToggleCheck={toggleCheck}
       onOpen={open}
     />
   ));
@@ -477,9 +516,14 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
           </div>
         )}
         {list.data && (
-          <div class="sui-muted sui-small">
-            {shown.length === loaded.length ? `${loaded.length} ${loaded.length === 1 ? 'issue' : 'issues'}` : `${shown.length} of ${loaded.length} issues`}
-            {list.data.capped ? '. Showing the first 500; narrow the view to see the rest.' : ''}
+          <div class="lin-list-count">
+            {mode === 'list' && shown.length > 0 && (
+              <label class="lin-select-all"><input type="checkbox" checked={allShownSelected} onChange={toggleAllShown} /> Select all</label>
+            )}
+            <span class="sui-muted sui-small">
+              {shown.length === loaded.length ? `${loaded.length} ${loaded.length === 1 ? 'issue' : 'issues'}` : `${shown.length} of ${loaded.length} issues`}
+              {list.data.capped ? '. Showing the first 500; narrow the view to see the rest.' : ''}
+            </span>
           </div>
         )}
         {list.data && !loaded.length && <Empty title={emptyTitle} body={emptyBody} />}
@@ -518,7 +562,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
                   <span class="sui-muted">{group.issues.length}</span>
                 </button>
                 {!collapsed.has(group.key) && (options.subGrouping === 'none'
-                  ? rowsOf(group.issues)
+                  ? rowItems(group.issues)
                   : groupIssues(group.issues, options.subGrouping, 'asc').map((sub) => {
                     const subKey = `${group.key}>${sub.key}`;
                     const folded = collapsed.has(subKey);
@@ -531,13 +575,20 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
                           <span class="sui-muted">{sub.issues.length}</span>
                           <span class="lin-subgroup-rule" aria-hidden="true" />
                         </button>
-                        {!folded && rowsOf(sub.issues)}
+                        {!folded && rowItems(sub.issues)}
                       </div>
                     );
                   }))}
               </section>
               );
             })}
+          </div>
+        )}
+        {selectedIssues.length > 0 && (
+          <div class="lin-bulk-bar" role="region" aria-label="Bulk actions">
+            <span class="sui-small">{selectedIssues.length} selected</span>
+            <Button label="Actions" size="sm" onClick={() => setBulkOpen(true)} />
+            <Button label="Clear" variant="ghost" size="sm" onClick={clearSelection} />
           </div>
         )}
       </div>

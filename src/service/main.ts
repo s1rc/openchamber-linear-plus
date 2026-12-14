@@ -9,6 +9,8 @@ import { createApp } from './app.ts';
 import { createGql } from './linear-node.ts';
 import { readChoices, type Choices } from './choices.ts';
 import { createStore, listDir, readText } from './store.ts';
+import { setWorktreeTitle } from './worktree-title.ts';
+import { readGitRemote } from './git-remote.ts';
 
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 const dataDir = process.env.OPENCHAMBER_SERVICE_DATA_DIR || path.join(os.homedir(), '.openchamber-linear');
@@ -44,6 +46,8 @@ const app = createApp({
   read: readText,
   now: Date.now,
   gqlFor: (key) => createGql(key),
+  titleWorktree: setWorktreeTitle,
+  readRemote: readGitRemote,
   log: (line) => { console.error(`[linear] ${line}`); },
 });
 

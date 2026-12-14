@@ -11,13 +11,14 @@ import { CLAIM_STALE_MS, parseExtraIssues, parsePlanExtras, type ExtrasState } f
 import { parseWorkflowAssessment, type WorkflowAssessment } from '../shared/workflow-fit.ts';
 import { issueOfBranch, readBranch, resolveMapped, trimDir, type ReadText } from './directories.ts';
 import { buildDraft, handoffId, HANDOFFS_MAX, linearIssuesOf, looksLikePlan, PLANS_KEPT, upsertDraft, upsertHandoff, withoutBlocks } from './events.ts';
-import { handoffPrompt, leadBuildPrompt, leadPlanPrompt, PLAN_LIMIT, planPrompt, reviewChoice, sessionChoice } from './handoff.ts';
+import { handoffPrompt, leadBuildPrompt, leadPlanPrompt, PLAN_LIMIT, planPrompt, reviewChoice, sessionChoice, coordinationPrompt, syncPlansPrompt, type CoordinatorChild, type CoordinatorMode } from './handoff.ts';
 import { buildInstructions } from './instructions.ts';
 import { fetchBranchIssue, fetchDocText, fetchIssueText, fetchProjectText, refreshFromLinear, searchMentionIssues, type Gql } from './linear-node.ts';
 import { docMarkdown, issueMarkdown, keyOf, locate, locateIssue, mentionRows, projectMarkdown } from './mentions.ts';
 import { knownTeamKeys, mergePush, mergeRecent, readConfig, readPush, touchesRecent } from './snapshot.ts';
 import type { Store } from './store.ts';
-import type { BuildSession, Config, Draft, Handoff, MappingConfig, RecentIssues, SnapIssue, SnapshotStore } from './types.ts';
+import type { BuildSession, Config, Draft, Handoff, MappingConfig, RecentIssues, SnapIssue, SnapshotStore, TitledWorktree } from './types.ts';
+import type { TitleResult, TitleWorktree } from './worktree-title.ts';
 
 export type Reply = { status?: number; body: unknown; after?: () => void };
 
@@ -30,6 +31,10 @@ export type Deps = {
   gqlFor: (key: string) => Gql;
   /** The agents and models OpenCode offers, for Settings. */
   choices?: (directory: string | null) => Choices;
+  /** Writes a worktree's title into git config, which the sidebar shows. Absent in tests and older hosts. */
+  titleWorktree?: TitleWorktree;
+  /** Reads a repository's remote for a project whose folder is not open. Absent in tests. */
+  readRemote?: (directory: string) => Promise<string | null>;
   log?: (line: string) => void;
 };
 
@@ -39,6 +44,8 @@ const KEY_TTL_MS = 60_000;
 /** The host gives an `@` search two seconds; Linear gets this much of it, and the cache answers the rest. */
 const LIVE_SEARCH_MS = 1_200;
 const SEEN_MAX = 50;
+/** Worktree titles remembered for later renames; one per issue. */
+const TITLES_MAX = 200;
 const DEBUG_FLAG = 'debug-events';
 export const NOT_A_PLAN = 'The last reply in that session is not a plan. Ask the session to repeat the final plan in full, then try again.';
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9]{0,6}-\d{1,9}$/;
@@ -53,6 +60,11 @@ type Handoffs = {
   /** The checked execution recommendation of each planning session. */
   workflow?: Record<string, WorkflowAssessment>;
 };
+
+/** One adopted child session a coordinator follows. */
+type CoordinatorWatch = { coordinator: string; identifier: string; parent: string; directory: string; at: number };
+const WATCH_MAX = 100;
+const WATCH_TTL_MS = 14 * 24 * 60 * 60_000;
 
 const EXTRAS_KEPT = 40;
 const EXTRAS_SHOWN_MS = 14 * 24 * 60 * 60_000;
@@ -80,6 +92,10 @@ export const createApp = (deps: Deps) => {
   let handoffs = store.load<Handoffs>('handoffs.json', { pending: [], builds: {} });
   /** Worktree directories seen in events, to the mapped folder they belong to. They get their own instructions. */
   let worktrees = store.load<Record<string, { mapped: string; at: number }>>('worktrees.json', {});
+  /** The worktree titles this service wrote, by issue identifier, so an issue rename can rewrite them. */
+  let titles = store.load<Record<string, TitledWorktree>>('titles.json', {});
+  /** Adopted child sessions a coordinator owns: when one finishes a turn, the coordinator is woken to report it. */
+  let watches = store.load<Record<string, CoordinatorWatch>>('coordinators.json', {});
   const refreshed = new Map<string, number>();
   /** The last text sent for a directory, so an unchanged text is not sent again. */
   const texts = new Map<string, string>();
@@ -97,6 +113,58 @@ export const createApp = (deps: Deps) => {
   const saveDrafts = () => store.save('drafts.json', { drafts });
   const saveHandoffs = () => store.save('handoffs.json', handoffs);
   const saveWorktrees = () => store.save('worktrees.json', worktrees);
+  const saveTitles = () => store.save('titles.json', titles);
+  const saveWatches = () => store.save('coordinators.json', watches);
+
+  /**
+   * Writes the issue's title onto the worktree checked out at `directory`: that title is the name the sidebar
+   * shows for a worktree. Keeps what it wrote, so a later Linear title change can rewrite it, and forgets the
+   * worktree once a person's own title is there instead.
+   */
+  const titleWorktreeAt = async (directory: string, identifier: string, title: string, sessionId?: string | null, force = false): Promise<TitleResult | null> => {
+    const write = deps.titleWorktree;
+    if (!write || !title.trim()) return null;
+    let result: TitleResult;
+    try {
+      result = await write(directory, { identifier, title: title.trim(), ...(sessionId ? { sessionId } : {}), ...(force ? { force: true } : {}) });
+    } catch (error) {
+      log(`worktree title failed for ${identifier}: ${message(error)}`);
+      return null;
+    }
+    if (result.changed) {
+      titles[identifier] = { identifier, directory: trimDir(directory), mapped: mappedFor(directory) ?? '', title: title.trim(), at: now(), ...(sessionId ? { sessionId } : {}) };
+      const entries = Object.entries(titles);
+      if (entries.length > TITLES_MAX) titles = Object.fromEntries(entries.sort((a, b) => b[1].at - a[1].at).slice(0, TITLES_MAX));
+      saveTitles();
+    } else if (result.reason === 'manual' || result.reason === 'detached' || result.reason === 'missing') {
+      if (titles[identifier]) { delete titles[identifier]; saveTitles(); }
+    }
+    return result;
+  };
+
+  /**
+   * Where to write an issue's title when the caller knows only the issue: a worktree this service titled
+   * before, one seen in a session, or the folder's own checkout, each only while its branch carries the
+   * identifier, so a reused branch or folder is never renamed for the wrong issue.
+   */
+  const titledDirectory = (identifier: string): string | null => {
+    const candidates = [titles[identifier]?.directory, ...Object.keys(worktrees), ...mapped()].filter((dir): dir is string => Boolean(dir));
+    for (const dir of candidates) if (issueOfBranch(readBranch(dir, read)) === identifier) return dir;
+    return null;
+  };
+
+  /** Keeps the worktree titles this service wrote in step with the issue titles in one folder's snapshot. */
+  const syncTitles = async (folder: string): Promise<void> => {
+    const snapshot = snapshots[folder];
+    if (!snapshot || Object.keys(titles).length === 0) return;
+    const issues = [snapshot.branchIssue, ...(snapshot.myIssues ?? [])];
+    for (const [identifier, titled] of Object.entries(titles)) {
+      if (titled.mapped !== folder) continue;
+      const issue = issues.find((i) => i?.identifier === identifier);
+      if (!issue?.title || issue.title === titled.title) continue;
+      await titleWorktreeAt(titled.directory, identifier, issue.title, titled.sessionId);
+    }
+  };
 
   /** The personal API key, read from the host at most once a minute. A missing key is the normal case. */
   const apiKey = async (): Promise<string | null> => {
@@ -188,7 +256,10 @@ export const createApp = (deps: Deps) => {
   };
 
   const refreshFolder = async (folder: string, fetchFresh: boolean): Promise<void> => {
-    if (fetchFresh) await refreshCache(folder, readBranch(folder, read));
+    if (fetchFresh) {
+      await refreshCache(folder, readBranch(folder, read));
+      await syncTitles(folder).catch((error) => log(`worktree title sync failed for ${folder}: ${message(error)}`));
+    }
     await setText(folder, folder);
     for (const [dir, info] of Object.entries(worktrees)) if (info.mapped === folder) await setText(dir, folder);
   };
@@ -254,12 +325,50 @@ export const createApp = (deps: Deps) => {
     saveSnapshots();
     if (trimDir(push.directory) !== trimDir(folder)) rememberWorktree(push.directory, folder);
     try {
+      await syncTitles(folder);
+    } catch (error) {
+      log(`worktree title sync failed for ${folder}: ${message(error)}`);
+    }
+    try {
       await setText(folder, folder);
       if (trimDir(push.directory) !== trimDir(folder)) await setText(push.directory, folder);
     } catch (error) {
       log(`snapshot refresh failed: ${message(error)}`);
     }
     return { body: { ok: true, mapped: true } };
+  };
+
+  /** The git remote of a project directory, so a project need not be open for its repository to be known. */
+  const postRepoRemote = async (raw: string): Promise<Reply> => {
+    const body = parse(raw);
+    const directory = typeof body.directory === 'string' ? body.directory.trim() : '';
+    if (!directory.startsWith('/')) return fail('Expected { directory }.', 400);
+    if (!deps.readRemote) return fail('This service cannot read git remotes.', 501);
+    try {
+      const url = await deps.readRemote(directory);
+      return { body: { ok: true, url } };
+    } catch (error) {
+      log(`remote read failed for ${directory}: ${message(error)}`);
+      return { body: { ok: true, url: null } };
+    }
+  };
+
+  // ---- worktree titles
+
+  /** Names an issue's worktree after it: `directory` when a frame has it, else the worktree its branch is in. */
+  const postWorktreeTitle = async (raw: string): Promise<Reply> => {
+    const body = parse(raw);
+    const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toUpperCase() : '';
+    if (!IDENTIFIER.test(identifier)) return fail('Expected { identifier, title }.', 400);
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 200) : '';
+    if (!title) return fail('Expected { identifier, title }.', 400);
+    const sessionId = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim().slice(0, 120) : null;
+    const known = typeof body.directory === 'string' && body.directory.startsWith('/') ? trimDir(body.directory) : null;
+    const directory = known ?? titledDirectory(identifier);
+    if (!directory) return fail(`No worktree is checked out on a ${identifier} branch.`, 404);
+    const result = await titleWorktreeAt(directory, identifier, title, sessionId, body.force === true);
+    if (!result) return fail('This service cannot name worktrees.', 501);
+    return { body: { ok: true, directory, ...result } };
   };
 
   // ---- drafts
@@ -443,6 +552,7 @@ export const createApp = (deps: Deps) => {
         // The lead hands the build to a child of its own; the lead stays the session to open.
         await host.sessions.send(sessionId, leadBuildPrompt({ ...input, choice }));
         rememberSession(sessionId, { ...lead, building: true });
+        await titleWorktreeAt(lead.sessionDirectory ?? sessionDirectory, identifier, input.issueTitle ?? '', sessionId);
         handoffs.pending = handoffs.pending.filter((h) => h.sessionId !== sessionId);
         saveHandoffs();
         return { body: { ok: true, sessionId, directory: sessionDirectory, lead: true } };
@@ -454,6 +564,7 @@ export const createApp = (deps: Deps) => {
         ...choice,
       });
       rememberSession(started.sessionId, { identifier, directory: folder ?? sessionDirectory, createdAt: now(), role: 'build', sessionDirectory, title: `${identifier} build` });
+      await titleWorktreeAt(started.directory ?? sessionDirectory, identifier, input.issueTitle ?? '', started.sessionId);
       handoffs.pending = handoffs.pending.filter((h) => h.sessionId !== sessionId);
       saveHandoffs();
       return { body: { ok: true, sessionId: started.sessionId, directory: started.directory ?? sessionDirectory } };
@@ -479,6 +590,8 @@ export const createApp = (deps: Deps) => {
     const directory = typeof body.directory === 'string' ? body.directory.trim() : '';
     if (!IDENTIFIER.test(identifier) || !directory.startsWith('/')) return fail('Expected { identifier, directory }.', 400);
     const lead = typeof body.lead === 'string' && body.lead.trim() ? body.lead.trim().slice(0, 120) : body.lead === true;
+    const reuseSessionId = typeof body.sessionId === 'string' && /^ses_[A-Za-z0-9]+$/.test(body.sessionId) ? body.sessionId : null;
+    if (reuseSessionId && lead) return fail('A reused plan session cannot also be a lead.', 400);
     const key = `plan:${directory}:${identifier}`;
     if (starting.has(key)) return fail('A plan is already starting for that issue.');
     starting.add(key);
@@ -499,6 +612,17 @@ export const createApp = (deps: Deps) => {
         scale: typeof body.scale === 'string' ? body.scale : null,
       };
       const choice = sessionChoice('plan', mapping, config.defaults, { model: body.model });
+      if (reuseSessionId) {
+        // The empty session that made a prepared worktree can carry the plan itself. The host keeps that session's
+        // current agent and model on send; only a newly started session can take the folder's plan choice.
+        const status = await host.sessions.status(reuseSessionId);
+        if (status.status !== 'idle') return fail('That plan session is running or waiting for an answer. Refresh its state instead of starting another.');
+        await host.sessions.send(reuseSessionId, planPrompt(input));
+        rememberSession(reuseSessionId, { identifier, directory: folder ?? directory, createdAt: now(), role: 'plan', sessionDirectory: directory, title: `${identifier} plan` });
+        await titleWorktreeAt(directory, identifier, input.issueTitle ?? '', reuseSessionId);
+        saveHandoffs();
+        return { body: { ok: true, sessionId: reuseSessionId, directory, reused: true } };
+      }
       if (lead) {
         const prompt = leadPlanPrompt({ ...input, choice });
         const title = typeof body.leadTitle === 'string' && body.leadTitle.trim() ? body.leadTitle.trim().slice(0, 200) : `${identifier} lead`;
@@ -513,6 +637,7 @@ export const createApp = (deps: Deps) => {
           sessionDirectory = started.directory ?? directory;
         }
         rememberSession(sessionId, { identifier, directory: folder ?? directory, createdAt: now(), role: 'lead', sessionDirectory, title });
+        await titleWorktreeAt(sessionDirectory, identifier, input.issueTitle ?? '', sessionId);
         saveHandoffs();
         return { body: { ok: true, sessionId, directory: sessionDirectory, lead: true } };
       }
@@ -523,6 +648,7 @@ export const createApp = (deps: Deps) => {
         ...choice,
       });
       rememberSession(started.sessionId, { identifier, directory: folder ?? directory, createdAt: now(), role: 'plan', sessionDirectory: directory, title: `${identifier} plan` });
+      await titleWorktreeAt(started.directory ?? directory, identifier, input.issueTitle ?? '', started.sessionId);
       saveHandoffs();
       return { body: { ok: true, sessionId: started.sessionId, directory: started.directory ?? directory } };
     } catch (error) {
@@ -533,8 +659,103 @@ export const createApp = (deps: Deps) => {
     }
   };
 
-  /** Plan and lead sessions this service started, newest first, for one issue or one session. Plan sessions carry no link the host shows. */
-  const plansFor = (identifier: string | null, sessionId: string | null): { sessionId: string; identifier: string; directory: string; sessionDirectory: string; title: string; createdAt: number }[] =>
+  /** Sends the Write plans to Linear instruction to the coordinator that owns the run. */
+  const postSyncPlans = async (raw: string): Promise<Reply> => {
+    const body = parse(raw);
+    const identifier = typeof body.identifier === 'string' ? body.identifier.trim().toUpperCase() : '';
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+    if (!IDENTIFIER.test(identifier) || !/^ses_[A-Za-z0-9]+$/.test(sessionId)) return fail('Expected { identifier, sessionId }.', 400);
+    try {
+      await host.sessions.send(sessionId, syncPlansPrompt(identifier));
+      return { body: { ok: true } };
+    } catch (error) {
+      log(`plan sync failed for ${identifier}: ${message(error)}`);
+      return fail(message(error));
+    }
+  };
+
+  /**
+   * Starts one coordinator session that owns the child issues: it starts their plan and build sessions in their
+   * worktrees, relays their questions to the user, and reports each result in one chat.
+   */
+  const startCoordinate = async (raw: string): Promise<Reply> => {
+    const body = parse(raw);
+    const parent = isObject(body.parent) ? body.parent : {};
+    const identifier = typeof parent.identifier === 'string' ? parent.identifier.trim().toUpperCase() : '';
+    const directory = typeof parent.directory === 'string' ? parent.directory.trim() : '';
+    if (!IDENTIFIER.test(identifier) || !directory.startsWith('/')) return fail('Expected { parent: { identifier, directory }, mode, children }.', 400);
+    const mode: CoordinatorMode = body.mode === 'plan' || body.mode === 'build' ? body.mode : 'auto';
+    const planBudget = Math.min(8_000, Math.floor(40_000 / Math.max(1, Array.isArray(body.children) ? body.children.length : 1)));
+    const children: CoordinatorChild[] = [];
+    for (const value of (Array.isArray(body.children) ? body.children : []).slice(0, 6)) {
+      if (!isObject(value)) continue;
+      const childIdentifier = typeof value.identifier === 'string' ? value.identifier.trim().toUpperCase() : '';
+      const childDirectory = typeof value.directory === 'string' ? value.directory.trim() : '';
+      if (!IDENTIFIER.test(childIdentifier) || !childDirectory.startsWith('/')) continue;
+      const title = typeof value.issueTitle === 'string' ? value.issueTitle.trim().slice(0, 200) : '';
+      const branch = typeof value.branch === 'string' ? value.branch.trim().slice(0, 200) : null;
+      const dependsOn = (Array.isArray(value.dependsOn) ? value.dependsOn : [])
+        .flatMap((dependency) => typeof dependency === 'string' ? [dependency.trim().toUpperCase()] : [])
+        .filter((dependency) => IDENTIFIER.test(dependency) && dependency !== childIdentifier)
+        .slice(0, 12);
+      const planSessionId = typeof value.planSessionId === 'string' && /^ses_[A-Za-z0-9]+$/.test(value.planSessionId) ? value.planSessionId : null;
+      const planSessionTitle = typeof value.planSessionTitle === 'string' ? value.planSessionTitle.trim().slice(0, 200) : null;
+      const pendingPlanSessionId = !planSessionId && typeof value.pendingPlanSessionId === 'string' && /^ses_[A-Za-z0-9]+$/.test(value.pendingPlanSessionId) ? value.pendingPlanSessionId : null;
+      const buildSessionId = typeof value.buildSessionId === 'string' && /^ses_[A-Za-z0-9]+$/.test(value.buildSessionId) ? value.buildSessionId : null;
+      const buildState = typeof value.buildState === 'string' ? value.buildState.trim().slice(0, 20) : null;
+      const folder = mappedFor(childDirectory);
+      const mapping = folder ? config.directories[folder] : undefined;
+      const planChoice = sessionChoice('plan', mapping, config.defaults);
+      const buildChoice = sessionChoice('build', mapping, config.defaults);
+      const planText = mode !== 'build' && !planSessionId
+        ? (typeof value.planPrompt === 'string' && value.planPrompt.trim()
+          ? value.planPrompt.trim().slice(0, planBudget)
+          : planPrompt({ identifier: childIdentifier, issueTitle: title, branch, directory: childDirectory, context: `Linear issue ${childIdentifier}${title ? ` (${title})` : ''}.`, child: true }).slice(0, planBudget))
+        : null;
+      const buildPrompt = mode !== 'plan' && !buildSessionId && (planSessionId || planText)
+        ? handoffPrompt({
+          identifier: childIdentifier, issueTitle: title, branch, directory: childDirectory, planSessionTitle,
+          // The coordinator replaces this with the plan it received, word for word.
+          plan: '{{PLAN}}',
+          review: reviewChoice(mapping, config.defaults),
+        })
+        : null;
+      children.push({
+        identifier: childIdentifier, issueTitle: title, self: value.self === true, directory: childDirectory, branch, dependsOn,
+        planSessionId, planSessionTitle, pendingPlanSessionId, planPrompt: planText, buildPrompt, buildSessionId, buildState, planChoice, buildChoice,
+      });
+    }
+    if (children.length === 0) return fail('No child issue had a worktree directory to coordinate.');
+    if (mode === 'build' && !children.some((child) => child.planSessionId || child.buildSessionId)) return fail('No child has a ready plan or a build to continue.');
+    const prompt = coordinationPrompt({ parent: { identifier, issueTitle: typeof parent.issueTitle === 'string' ? parent.issueTitle : null, directory }, mode, children });
+    if (prompt.length > 60_000) return fail('Too many children for one coordinator; coordinate them in smaller groups.');
+    const parentFolder = mappedFor(directory);
+    const choice = sessionChoice('build', parentFolder ? config.directories[parentFolder] : undefined, config.defaults);
+    try {
+      const started = await host.sessions.start({
+        prompt,
+        directory,
+        title: `${identifier} coordinator`,
+        agent: choice.agent,
+        ...(choice.model ? { model: choice.model } : {}),
+      });
+      // Adopted builds are not children of the coordinator, so their answers never reach it. Wake it when one
+      // finishes a turn instead.
+      for (const child of children) {
+        if (!child.buildSessionId) continue;
+        watches[child.buildSessionId] = { coordinator: started.sessionId, identifier: child.identifier, parent: identifier, directory: child.directory, at: now() };
+      }
+      const live = Object.entries(watches).filter(([, watch]) => now() - watch.at < WATCH_TTL_MS).sort((a, b) => b[1].at - a[1].at).slice(0, WATCH_MAX);
+      watches = Object.fromEntries(live);
+      saveWatches();
+      return { body: { ok: true, sessionId: started.sessionId, directory: started.directory ?? directory } };
+    } catch (error) {
+      log(`coordinator failed: ${message(error)}`);
+      return fail(message(error));
+    }
+  };
+
+  /** Plan and lead sessions this service started, newest first, for one issue or one session. Plan sessions carry no link the host shows. */  const plansFor = (identifier: string | null, sessionId: string | null): { sessionId: string; identifier: string; directory: string; sessionDirectory: string; title: string; createdAt: number }[] =>
     Object.entries(handoffs.builds)
       .filter(([id, b]) => (b.role === 'plan' || b.role === 'lead') && (!identifier || b.identifier === identifier.toUpperCase()) && (!sessionId || id === sessionId))
       .map(([id, b]) => ({ sessionId: id, identifier: b.identifier, directory: b.directory, sessionDirectory: b.sessionDirectory ?? b.directory, title: b.title ?? `${b.identifier} plan`, createdAt: b.createdAt }))
@@ -612,8 +833,18 @@ export const createApp = (deps: Deps) => {
     if (debugOn()) {
       store.append('debug.log', JSON.stringify({ at: now(), type: event.type, session: event.session, directory: event.project.directory, linked: event.linked }));
     }
-    if (event.session.parentId) return;
     if (seenEvents.includes(event.id)) return;
+    const watch = watches[event.session.id];
+    if (watch && event.type === 'turn-finished') {
+      delete watches[event.session.id];
+      saveWatches();
+      try {
+        await host.sessions.send(watch.coordinator, `${watch.identifier} finished a turn in ${watch.directory}. Read its last reply with the openchamber tool (session.messages, lastAssistant true), check it against its plan, and report what changed, the tests and the merge request link. If it left work undone, send it back.`);
+      } catch (error) {
+        log(`could not wake the ${watch.parent} coordinator: ${message(error)}`);
+      }
+    }
+    if (event.session.parentId) return;
     seenEvents.push(event.id);
     if (seenEvents.length > SEEN_MAX) seenEvents.shift();
     const directory = event.project.directory;
@@ -735,6 +966,7 @@ export const createApp = (deps: Deps) => {
         return { body: { hasKey: Boolean(await apiKey()), directories: config.directories } };
       }
       if (path === '/snapshot' && method === 'POST') return await postSnapshot(raw);
+      if (path === '/worktree-title' && method === 'POST') return await postWorktreeTitle(raw);
       if (path === '/drafts') {
         if (method === 'POST') return postDraft(raw);
         return { body: { drafts: draftsFor(query.get('directory')) } };
@@ -749,6 +981,9 @@ export const createApp = (deps: Deps) => {
       }
       if (path === '/handoff' && method === 'POST') return await startBuild(raw);
       if (path === '/plan' && method === 'POST') return await startPlan(raw);
+      if (path === '/coordinate' && method === 'POST') return await startCoordinate(raw);
+      if (path === '/sync-plans' && method === 'POST') return await postSyncPlans(raw);
+      if (path === '/repo-remote' && method === 'POST') return await postRepoRemote(raw);
       if (path === '/plans') return { body: { sessions: plansFor(query.get('identifier'), query.get('sessionId')) } };
       if (path === '/choices') {
         const folder = mappedFor(query.get('directory'));

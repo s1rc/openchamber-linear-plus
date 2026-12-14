@@ -2,6 +2,27 @@
 
 What changed in each Linear+ release. The newest is first. The release workflow uses a version's section as the notes of its GitHub release.
 
+## 1.4.1 (2026-12-14)
+
+### Added
+
+- Coordinator sessions plan and build a parent and its children in dependency order, adopt existing work, reuse prepared worktree sessions, and report results in one chat. Write Plans syncs current plans, verified findings, and amendments to the parent and child issues on demand.
+- Issue lists support checkboxes, Select all, and an `x` selection shortcut. Bulk actions cover status, priority, assignee, project, milestone, labels, and estimate, with per-team choices and per-issue failure reporting.
+- Unresolved blocking issues require an explicit start-anyway confirmation before plans, builds, or coordinated runs.
+- Linear collapsible sections such as `+++ Agent notes` render collapsed. Sub-issue headers show the parent's status, full title, and direct-child progress below the issue title.
+- Worktree display names come from the issue, with manual names preserved.
+
+### Changed
+
+- The coordinator dialog separates manual steps from automatic coordination and explains each action. Cross-status nesting follows Linear, with context parents repeated where needed.
+- Repository discovery matches registered projects by remote or unambiguous project name, filters junk links, and offers a searchable project picker.
+
+### Fixed
+
+- Coordinator plan readiness is based on a finished plan reply rather than the mere presence of a session. Material new evidence requires a full amended plan written to the issue before a build resumes.
+- Repository matching no longer assigns a child to an unrelated linked session, and project discovery no longer depends on opening each project root.
+- Coordination loading no longer freezes after results arrive, and cached writes are serialized with revision checks and delayed read-back.
+
 ## 1.4.0 (2026-12-07)
 
 ### Added

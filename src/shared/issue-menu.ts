@@ -22,6 +22,7 @@ export type MenuAction =
   | { kind: 'prompt'; prompt: IssuePrompt }
   | { kind: 'relation'; relation: RelationChoice; create: boolean }
   | { kind: 'favorite' }
+  | { kind: 'name-worktree' }
   | { kind: 'reminder'; at: string }
   | { kind: 'delete-relation'; relationId: string; other: RelatedIssue }
   | { kind: 'delete' };
@@ -299,6 +300,7 @@ export const issueMenu = (issue: IssueRow, data: MenuData): MenuSection[] => {
     [
       { id: 'open', label: 'Open', icon: { kind: 'glyph', name: 'open' }, action: { kind: 'open' } },
       copy,
+      { id: 'name-worktree', label: 'Name worktree from issue', icon: { kind: 'glyph', name: 'rename' }, action: { kind: 'name-worktree' } },
       convert,
       { id: 'make-copy', label: 'Make a copy...', icon: { kind: 'glyph', name: 'copy' }, action: prompt('copy') },
       {

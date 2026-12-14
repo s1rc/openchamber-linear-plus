@@ -2,7 +2,7 @@
 // deciding which pending handoffs show. Pure.
 import type { GuestSessionRecord } from '@openchamber/sdk';
 import type { Handoff } from '../service/types.ts';
-import { linkedIdentifiers } from './linked.ts';
+import { linkedIdentifiers, ownedIdentifiers } from './linked.ts';
 
 export type { Handoff };
 
@@ -47,8 +47,14 @@ export const sourceOf = (session: GuestSessionRecord): BuildSource => ({
 export const pickBuildSource = (sessions: readonly GuestSessionRecord[], identifier: string, known: ReadonlySet<string> = new Set()): BuildSource | null => {
   const wanted = identifier.toUpperCase();
   const rank = (s: BuildSource) => (s.agent === PLAN_AGENT ? 0 : 2) + (s.inWorktree ? 0 : 1);
+  // A session is the plan for the issue it was started for. A parent's plan session can be linked to a child
+  // while it works; that does not make it the child's plan.
+  const belongs = (s: (typeof sessions)[number]) => {
+    const own = ownedIdentifiers(s);
+    return own.length > 0 ? own.includes(wanted) : linkedIdentifiers(s).includes(wanted);
+  };
   return sessions
-    .filter((s) => s.archivedAt === null && s.parentId === null && (known.has(s.id) || linkedIdentifiers(s).includes(wanted)))
+    .filter((s) => s.archivedAt === null && s.parentId === null && (known.has(s.id) || belongs(s)))
     .map(sourceOf)
     .sort((a, b) => rank(a) - rank(b) || b.updatedAt - a.updatedAt)[0] ?? null;
 };

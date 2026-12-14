@@ -17,6 +17,8 @@ export const repositoryFromIssueUrl = (url: string): Repo | null => {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
     let path = parsed.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+    // Not repositories: package registry endpoints, API paths, and Markdown left in a plan's text.
+    if (/^api\/v\d+\/projects\/\d+/i.test(path) || /\/packages\//i.test(path) || /[()\[\]{}<>]/.test(path)) return null;
     if (host === 'gitlab.com') {
       const marker = path.indexOf('/-/');
       if (marker >= 0) path = path.slice(0, marker);

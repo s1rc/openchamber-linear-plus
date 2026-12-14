@@ -11,6 +11,8 @@ import { changeOf, estimateLabel, relativeTime, shortDate } from '../../shared/f
 import { Avatar, BlockedGlyph, BlockingGlyph, ChangeGlyph, ProgressRing, StatusGlyph } from '../../shared/glyphs.tsx';
 import { host, useReady } from '../../shared/host.ts';
 import { useIssueDetail } from '../../shared/issues.ts';
+import { gql } from '../../shared/linear.ts';
+import { PARENT_SUMMARY } from '../../shared/queries.ts';
 import { useQuery } from '../../shared/cache.ts';
 import { fetchDocument } from '../../shared/search.ts';
 import { Banner, Button, Menu, Spinner, TextField } from '../../shared/kit.tsx';
@@ -20,7 +22,7 @@ import { useWorkspace } from '../../shared/workspace.ts';
 import { Markdown } from '../../shared/markdown.tsx';
 import { openedIssuePush, pushSnapshot } from '../../shared/snapshot.ts';
 import { dependencyGroup } from '../../shared/relations.ts';
-import type { Comment, DocumentSummary, HistoryEvent, IssueDetail as Detail, IssueRow as IssueRowData, RelatedIssue } from '../../shared/types.ts';
+import type { Comment, DocumentSummary, HistoryEvent, IssueDetail as Detail, IssueRow as IssueRowData, ParentSummaryResult, RelatedIssue } from '../../shared/types.ts';
 import type { IssuePrompt, MenuAction, RelationChoice } from '../../shared/issue-menu.ts';
 import { teamEstimateType } from '../../shared/workspace.ts';
 import { IssueRow } from './issue-row.tsx';
@@ -399,6 +401,8 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
   const directory = useReady()?.directory ?? null;
   const buildSource = useBuildSource(directory, id);
   const [triaging, setTriaging] = useState(false);
+  const parentId = detail.data?.parent?.id ?? null;
+  const parentSummary = useQuery(parentId ? `parent-summary:${parentId}` : null, () => gql<ParentSummaryResult>(PARENT_SUMMARY, { id: parentId! }));
   const issue = detail.data;
   const orgKey = workspace.data?.viewer.organization?.urlKey ?? null;
   // The service lists the issues you open in the composer's `@` menu, with what an agent reads about them.
@@ -459,6 +463,9 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
   const otherLinks = changes.filter((c) => !c.change);
   const documents = issue.documents?.nodes ?? [];
   const done = issue.children.nodes.filter((c) => ['completed', 'canceled', 'duplicate'].includes(c.state.type)).length;
+  const parent = parentSummary.data?.issue;
+  const parentChildren = parent?.children.nodes ?? [];
+  const parentDone = parentChildren.filter((child) => ['completed', 'canceled', 'duplicate'].includes(child.state.type)).length;
   const relations = relationGroups(issue);
   const editorProps = { issue, team };
   const menuAction = (action: MenuAction) => {
@@ -522,10 +529,16 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
         }}
       >
         <div class="lin-issue-head">
-          {issue.parent && (
-            <button type="button" class="lin-link sui-small" onClick={() => onOpenIssue(issue.parent!.identifier)}>Sub-issue of {issue.parent.identifier}</button>
-          )}
           <TitleEdit issue={issue} />
+          {issue.parent && (
+            <button type="button" class="lin-parent-link" title={`Open ${issue.parent.identifier}: ${parent?.title ?? issue.parent.title}`} onClick={() => onOpenIssue(issue.parent!.identifier)}>
+              <span>Sub-issue of</span>
+              {parent && <StatusGlyph type={parent.state.type} color={parent.state.color} />}
+              <span class="sui-mono">{issue.parent.identifier}</span>
+              <span class="lin-parent-title">{parent?.title ?? issue.parent.title}</span>
+              {parent && <span class="lin-parent-progress" title="Sub-issues done"><ProgressRing done={parentDone} total={parentChildren.length} />{parentDone}/{parentChildren.length}</span>}
+            </button>
+          )}
         </div>
 
         <aside class="lin-issue-side">
@@ -565,7 +578,7 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
         </aside>
 
         <div class="lin-issue-body">
-          <IssuePlanning issue={issue} source={buildSource} onPlan={() => setStarting('plan')} onCoordinate={() => setCoordinating(true)} />
+          <IssuePlanning issue={issue} source={buildSource} onPlan={() => setStarting('plan')} onCoordinate={() => setCoordinating(true)} onOpenIssue={onOpenIssue} />
           <DescriptionEdit issue={issue} onOpenIssue={onOpenIssue} />
           <section class="lin-subissues">
             <div class="sui-row lin-subissues-head">
@@ -637,7 +650,7 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
         />
       )}
       {starting && <StartSessionDialog issue={issue} plan={starting === 'plan'} onClose={() => setStarting(null)} />}
-      {coordinating && <CoordinateBuildsDialog parent={issue} directory={directory} onClose={() => setCoordinating(false)} onOpenIssue={onOpenIssue} />}
+      {coordinating && <CoordinateBuildsDialog parent={issue} directory={directory} source={buildSource} onClose={() => setCoordinating(false)} onOpenIssue={onOpenIssue} />}
       {building && buildSource && (
         <Modal title={`Start a build for ${issue.identifier}`} onClose={() => setBuilding(false)}>
           <BuildPanel identifier={issue.identifier} source={buildSource} detail={issue} onClose={() => setBuilding(false)} />

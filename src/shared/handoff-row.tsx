@@ -7,6 +7,8 @@ import { dismissHandoff } from './handoff.ts';
 import type { Handoff } from './handoff-rules.ts';
 import { host } from './host.ts';
 import { Button } from './kit.tsx';
+import { BlockerGate } from './blocker-gate.tsx';
+import { readUnresolvedBlockers, type Blocker } from './blockers.ts';
 import { AddPlanButton } from './add-plan-button.tsx';
 import { sourceOfHandoff, startBuildFromHandoff } from './start-build.ts';
 import { openStartedSession } from './start-session.ts';
@@ -14,10 +16,22 @@ import { writeErrorText } from './writes.ts';
 
 export const HandoffRow = ({ handoff, onDone }: { handoff: Handoff; onDone: () => void }) => {
   const [busy, setBusy] = useState<'build' | 'plan' | 'dismiss' | null>(null);
+  const [blockers, setBlockers] = useState<Blocker[]>([]);
+  const [acceptBlockers, setAcceptBlockers] = useState(false);
 
   const build = async () => {
     setBusy('build');
     try {
+      // This row has only the handoff. Read the issue once before the first start; unresolved blockers then need
+      // an explicit opt-in below. The build itself still reads the issue again for its statuses.
+      if (!acceptBlockers) {
+        const found = await readUnresolvedBlockers(handoff.identifier);
+        if (found.length) {
+          setBlockers(found);
+          setBusy(null);
+          return;
+        }
+      }
       const outcome = await startBuildFromHandoff(handoff);
       if (outcome.moveError) await toast(host, 'error', `Build started, but ${handoff.identifier} was not moved: ${outcome.moveError}`);
       await toast(host, 'success', `${outcome.postedDocument ? 'Added a concise plan and full plan document to the issue and started' : outcome.posted ? 'Added the plan to the issue and started' : 'Started'} a build for ${handoff.identifier}${outcome.moved ? ` and moved it to ${outcome.target!.name}` : ''}`);
@@ -40,10 +54,11 @@ export const HandoffRow = ({ handoff, onDone }: { handoff: Handoff; onDone: () =
 
   return (
     <div class="lin-status-draft" data-handoff={handoff.id}>
+      <BlockerGate blockers={blockers} accepted={acceptBlockers} onChange={setAcceptBlockers} action="Start build anyway" />
       <div class="lin-status-line lin-status-line--wrap lin-status-line--static">
         <span class="lin-status-label" title={handoff.sessionTitle}>Plan ready for <span class="sui-mono lin-status-ref">{handoff.identifier}</span></span>
         <span class="lin-status-actions">
-          <Button label={handoff.postPlan ? 'Write Plan and Build' : 'Start Build'} size="xs" loading={busy === 'build'} disabled={busy !== null} onClick={() => { void build(); }} />
+          <Button label={handoff.postPlan ? 'Write Plan and Build' : 'Start Build'} size="xs" loading={busy === 'build'} disabled={busy !== null || (blockers.length > 0 && !acceptBlockers)} onClick={() => { void build(); }} />
           <AddPlanButton identifier={handoff.identifier} source={sourceOfHandoff(handoff)} size="xs" disabled={busy !== null && busy !== 'plan'} onBusy={(on) => setBusy(on ? 'plan' : null)} />
           <Button label="Dismiss" variant="ghost" size="xs" loading={busy === 'dismiss'} disabled={busy !== null} onClick={() => { void dismiss(); }} />
         </span>

@@ -104,7 +104,8 @@ export const factoryOptions = (mode: Mode): ViewOptions => ({
   showSubIssues: true,
   showTriage: true,
   showSubTeams: true,
-  nested: 'matching',
+  // As Linear's default: a sub-issue in another status keeps its group, with the parent shown above it.
+  nested: 'all',
   showEmpty: false,
   columns: {},
   properties: mode === 'board' ? BOARD_PROPERTIES : LIST_PROPERTIES,

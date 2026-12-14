@@ -7,6 +7,8 @@ import { findBuildSource, previewPlan, type PlanPreview } from './handoff.ts';
 import { planExcerpt, type BuildSource } from './handoff-rules.ts';
 import { host } from './host.ts';
 import { Banner, Button, Spinner, Switch } from './kit.tsx';
+import { BlockerGate } from './blocker-gate.tsx';
+import { unresolvedBlockers } from './blockers.ts';
 import { ModelPick } from './model-pick.tsx';
 import { MoveRow, useMoveChoice } from './move-row.tsx';
 import { gql } from './linear.ts';
@@ -51,6 +53,7 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
   const [force, setForce] = useState(false);
   const choice = useMoveChoice('build', detail, lastState, allowMove);
   const [model, setModel] = useState('');
+  const [acceptBlockers, setAcceptBlockers] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -84,6 +87,8 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
   if (loadError) return <Banner tone="error" title="Could not read the issue" body={loadError} action={{ label: 'Close', onClick: onClose }} />;
   if (!detail) return <Spinner label="Reading the issue" />;
 
+
+  const blockers = unresolvedBlockers(detail);
 
   const addOnly = async () => {
     setBusy(true);
@@ -145,6 +150,7 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
       {preview?.earlier && <div class="sui-muted sui-small">The last reply in that session is not the plan, so this is the latest reply that was.</div>}
       {preview && <pre class="lin-build-plan">{fill ? preview.plan.trim() : planExcerpt(preview.plan)}</pre>}
       {error && <Banner tone="error" title="Could not start the build" body={error} />}
+      <BlockerGate blockers={blockers} accepted={acceptBlockers} onChange={setAcceptBlockers} action="Start build anyway" />
       <Switch
         label="Add the plan to the issue description first"
         description={post ? `A plan section at the end of ${detail.identifier}'s description, replaced if one is already there. A long plan becomes a concise summary with a linked full-plan document. Then the build starts.` : undefined}
@@ -155,7 +161,7 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
       <MoveRow choice={choice} disabled={busy} />
       <ModelPick role="build" directory={source.directory} value={model} onChange={setModel} disabled={busy} />
       <div class="sui-row">
-        <Button label={busy ? 'Starting...' : post && preview ? 'Write Plan and Build' : 'Start Build'} size="sm" disabled={busy || !preview || (!preview.isPlan && !force)} onClick={() => { void start(); }} />
+        <Button label={busy ? 'Starting...' : post && preview ? 'Write Plan and Build' : 'Start Build'} size="sm" disabled={busy || !preview || (!preview.isPlan && !force) || (blockers.length > 0 && !acceptBlockers)} onClick={() => { void start(); }} />
         <Button label={added ? 'Plan Written' : 'Write Plan'} variant="outline" size="sm" disabled={busy || !preview || (!preview.isPlan && !force)} onClick={() => { void addOnly(); }} />
         <Button label="Cancel" variant="ghost" size="sm" disabled={busy} onClick={onClose} />
       </div>

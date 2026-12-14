@@ -46,7 +46,7 @@ describe('issueMenu', () => {
     expect(sections.map((s) => s.map((i) => i.id))).toEqual([
       ['status', 'priority', 'assignee', 'due', 'labels', 'project', 'milestone', 'estimate', 'cycle', 'more'],
       ['create-related', 'mark-as', 'remove'],
-      ['open', 'copy', 'convert', 'make-copy', 'open-in'],
+      ['open', 'copy', 'name-worktree', 'convert', 'make-copy', 'open-in'],
       ['favorite', 'remind'],
       ['delete'],
     ]);

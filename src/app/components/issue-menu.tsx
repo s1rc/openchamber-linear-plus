@@ -12,6 +12,7 @@ import { useProjectMilestones, useTeamProjects } from '../../shared/projects.ts'
 import { useOpenCycles, useTeamPeople } from '../../shared/team-data.ts';
 import type { IssueRow } from '../../shared/types.ts';
 import { useWorkspace } from '../../shared/workspace.ts';
+import { nameWorktree } from '../../shared/worktree-name.ts';
 import { deleteIssueRelation, remindIssue, toggleFavorite, updateIssue, writeErrorText } from '../../shared/writes.ts';
 
 const MENU_W = 236;
@@ -161,6 +162,16 @@ export const IssueMenu = ({ issue, x, y, propertiesOnly = false, initialOpen, on
       void deleteIssueRelation(issue, action.other, action.relationId)
         .then(() => toast(host, 'success', `Removed relation with ${action.other.identifier}`))
         .catch((error: unknown) => toast(host, 'error', writeErrorText(error)));
+    }
+    if (action.kind === 'name-worktree') {
+      void nameWorktree({ identifier: issue.identifier, title: issue.title, force: true }).then((named) => {
+        if (named.ok === false) return toast(host, 'error', named.error ?? 'The worktree was not renamed.');
+        if (named.changed) return toast(host, 'success', `Named the worktree after ${issue.identifier}`);
+        if (named.reason === 'manual') return toast(host, 'info', 'That worktree already has a name you set.');
+        if (named.reason === 'missing' || named.reason === 'detached') return toast(host, 'error', 'That worktree is not on a branch right now.');
+        if (named.reason === 'failed') return toast(host, 'error', 'Could not write the worktree name. Try again.');
+        return toast(host, 'info', 'The worktree already has that name.');
+      });
     }
     if (action.kind === 'delete') onDelete?.(issue);
     onClose();

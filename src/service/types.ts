@@ -158,3 +158,20 @@ export type BuildSession = {
   sessionDirectory?: string;
   title?: string;
 };
+
+/**
+ * A worktree title this service wrote, kept so a later Linear title change can rewrite it, and never a title
+ * a person set instead (the service stops following an issue once its own title is gone from the worktree).
+ */
+export type TitledWorktree = {
+  identifier: string;
+  /** The worktree directory the title was written in. */
+  directory: string;
+  /** The mapped folder the worktree belongs to. */
+  mapped: string;
+  /** The issue's title when the line was written, to tell a later rename from the same one. */
+  title: string;
+  at: number;
+  /** The session named in the title's link, so a rename of it carries into the worktree. */
+  sessionId?: string;
+};

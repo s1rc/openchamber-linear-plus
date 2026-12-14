@@ -46,6 +46,12 @@ const planDocument = (): DocumentDetail => ({
 });
 
 describe('planning scope', () => {
+  test('package registry URLs and Markdown fragments are not repositories', () => {
+    expect(repositoriesInText('gitlab.com/api/v4/projects/70301450/packages/helm/stable')).toEqual([]);
+    expect(repositoriesInText('https://gitlab.com/api/v4/projects/90156384/packages/helm/stable')).toEqual([]);
+    expect(repositoriesInText('https://gitlab.com/acme/ops/api](')).toEqual([{ host: 'gitlab.com', path: 'acme/ops/api' }]);
+  });
+
   test('reads repository roots and change URLs from text, without duplicates', () => {
     expect(repositoriesInText('See gitlab.com/acme/ops/api/-/merge_requests/12 and https://github.com/acme/web/pull/9). Repeat gitlab.com/acme/ops/api.')).toEqual([
       { host: 'gitlab.com', path: 'acme/ops/api' },

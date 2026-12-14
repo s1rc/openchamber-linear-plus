@@ -6,6 +6,7 @@ import type { Gql } from '../src/service/linear-node.ts';
 import { refreshFromLinear } from '../src/service/linear-node.ts';
 import type { Store } from '../src/service/store.ts';
 import type { MappingConfig } from '../src/service/types.ts';
+import type { TitleWorktree } from '../src/service/worktree-title.ts';
 
 const memoryStore = (flags: string[] = []): Store & { files: Map<string, unknown>; log: string[] } => {
   const files = new Map<string, unknown>();
@@ -29,14 +30,20 @@ const disk: Record<string, string> = {
 };
 const mapping: MappingConfig = { directory: REPO, teamIds: ['t-eng'], linearProjectIds: ['p1'], activeProjectId: 'p1', finishComments: 'draft', updatedAt: 1 };
 
-type Calls = { instructions: [string | null, string][]; started: Record<string, unknown>[]; sent: [string, string][]; settings: Record<string, string>; reply: string | null; status: 'idle' | 'busy' | 'waiting' };
+type Calls = { instructions: [string | null, string][]; started: Record<string, unknown>[]; sent: [string, string][]; settings: Record<string, string>; reply: string | null; status: 'idle' | 'busy' | 'waiting'; title: [string, { identifier: string; title: string; sessionId?: string | null }][] };
 
-const setup = (options: { key?: string; gql?: Gql; flags?: string[]; config?: boolean } = {}) => {
+const setup = (options: { key?: string; gql?: Gql; flags?: string[]; config?: boolean; title?: TitleWorktree; remote?: (directory: string) => Promise<string | null> } = {}) => {
   const store = memoryStore(options.flags);
   if (options.config !== false) store.files.set('config.json', { directories: { [REPO]: mapping } });
-  const calls: Calls = { instructions: [], started: [], sent: [], settings: options.key ? { 'api-key': options.key } : {}, reply: '1. Do it', status: 'idle' };
+  const calls: Calls = { instructions: [], started: [], sent: [], settings: options.key ? { 'api-key': options.key } : {}, reply: '1. Do it', status: 'idle', title: [] };
   let clock = 1_000_000;
+  const titleWorktree: TitleWorktree = options.title ?? (async (directory, input) => {
+    calls.title.push([directory, input]);
+    return { changed: true, title: `${input.identifier} ${input.title}`, branch: 'x' };
+  });
   const deps: Deps = {
+    titleWorktree,
+    readRemote: options.remote,
     host: {
       setInstructions: async (directory, text) => { calls.instructions.push([directory, text]); return { saved: true }; },
       readSettings: async () => calls.settings,
@@ -341,6 +348,26 @@ describe('start plan', () => {
     expect(prompt).toContain('Do not change any files yet');
     expect(prompt).toContain('matt/eng-5-slow-login');
     expect(prompt).toContain('Logins time out.');
+  });
+
+  test('reuses an idle prepared session for the plan instead of starting another session', async () => {
+    const ctx = setup();
+    const { body } = await ctx.call('POST', '/plan', { identifier: 'ENG-5', directory: WT, issueTitle: 'Slow login', context: 'ENG-5: Slow login', sessionId: 'ses_prepared' });
+    expect(body).toMatchObject({ ok: true, sessionId: 'ses_prepared', directory: WT, reused: true });
+    expect(ctx.calls.started).toEqual([]);
+    expect(ctx.calls.sent).toHaveLength(1);
+    expect(ctx.calls.sent[0]![0]).toBe('ses_prepared');
+    expect(ctx.calls.sent[0]![1]).toContain('Do not change any files yet');
+    expect((await ctx.call('GET', '/plans', undefined, 'identifier=ENG-5')).body.sessions[0]).toMatchObject({ sessionId: 'ses_prepared', sessionDirectory: WT });
+  });
+
+  test('does not send another plan prompt to a busy or waiting session', async () => {
+    const ctx = setup();
+    ctx.calls.status = 'busy';
+    const { body } = await ctx.call('POST', '/plan', { identifier: 'ENG-5', directory: WT, sessionId: 'ses_prepared' });
+    expect(body.ok).toBe(false);
+    expect(ctx.calls.started).toEqual([]);
+    expect(ctx.calls.sent).toEqual([]);
   });
 
   test('uses the folder\'s plan agent, and the host\'s model when none is set', async () => {
@@ -835,3 +862,169 @@ describe('plan extras', () => {
   });
 });
 
+
+describe('coordinator', () => {
+  const parent = { identifier: 'INF-1', issueTitle: 'Parent', directory: REPO };
+  const child = { identifier: 'ENG-5', issueTitle: 'Slow login', directory: WT, branch: 'matt/eng-5-slow-login', dependsOn: [] };
+
+  test('starts one coordinator session with the child plan and build calls', async () => {
+    const ctx = setup();
+    const { body } = await ctx.call('POST', '/coordinate', { parent, mode: 'auto', children: [child] });
+    expect(body).toMatchObject({ ok: true, sessionId: 'ses_build', directory: REPO });
+    const started = ctx.calls.started[0]!;
+    expect(started).toMatchObject({ title: 'INF-1 coordinator', directory: REPO, agent: 'build' });
+    const prompt = String(started.prompt);
+    expect(prompt).toContain('PLAN PROMPT START');
+    expect(prompt).toContain('BUILD PROMPT START');
+    expect(prompt).toContain('You coordinate the child work of Linear issue INF-1');
+  });
+
+  test('hands a prepared worktree session to the coordinator instead of a second plan session', async () => {
+    const ctx = setup();
+    await ctx.call('POST', '/coordinate', { parent, mode: 'auto', children: [{ ...child, pendingPlanSessionId: 'ses_prepared' }] });
+    const prompt = String(ctx.calls.started[0]!.prompt);
+    expect(prompt).toContain('Its plan session ses_prepared already exists in this worktree but has no finished plan');
+    expect(prompt).toContain('action session.send');
+    expect(prompt).toContain('- sessionId: "ses_prepared"');
+    expect(prompt).toContain('- returnResult: true');
+  });
+
+  test('Write plans to Linear asks the coordinator for plans, findings and amendments without restarting work', async () => {
+    const ctx = setup();
+    const { body } = await ctx.call('POST', '/sync-plans', { identifier: 'nil-914', sessionId: 'ses_coordinator' });
+    expect(body).toEqual({ ok: true });
+    expect(ctx.calls.sent).toHaveLength(1);
+    const [sessionId, prompt] = ctx.calls.sent[0]!;
+    expect(sessionId).toBe('ses_coordinator');
+    expect(prompt).toContain('The user clicked Write plans to Linear for NIL-914');
+    expect(prompt).toContain('parent and every child');
+    expect(prompt).toContain('verified findings and plan adjustments');
+    expect(prompt).toContain('including any amended plan');
+    expect(prompt).toContain('Replace an existing `## Plan` section');
+    expect(prompt).toContain('skipped because no finished plan exists');
+    expect(prompt).toContain('Do not edit code, change issue statuses, start or restart builds');
+    expect((await ctx.call('POST', '/sync-plans', { identifier: 'bad', sessionId: 'no' })).reply?.status).toBe(400);
+  });
+
+  test('build mode starts nothing when no child has a plan', async () => {
+    const ctx = setup();
+    const { body } = await ctx.call('POST', '/coordinate', { parent, mode: 'build', children: [child] });
+    expect(body).toMatchObject({ ok: false });
+    expect(ctx.calls.started).toEqual([]);
+  });
+
+  test('build mode reads the ready plan from its session', async () => {
+    const ctx = setup();
+    await ctx.call('POST', '/coordinate', { parent, mode: 'build', children: [{ ...child, planSessionId: 'ses_plan', planSessionTitle: 'ENG-5 plan' }] });
+    const prompt = String(ctx.calls.started[0]!.prompt);
+    expect(prompt).toContain('Its plan is ready in session ses_plan');
+    expect(prompt).not.toContain('PLAN PROMPT START');
+  });
+
+  test('build mode adopts an existing build session', async () => {
+    const ctx = setup();
+    const { body } = await ctx.call('POST', '/coordinate', { parent, mode: 'build', children: [{ ...child, buildSessionId: 'ses_build', buildState: 'running' }] });
+    expect(body).toMatchObject({ ok: true });
+    const prompt = String(ctx.calls.started[0]!.prompt);
+    expect(prompt).toContain('Its build already exists in session ses_build (running)');
+    expect(prompt).not.toContain('BUILD PROMPT START');
+  });
+
+  test('wakes the coordinator when an adopted build finishes a turn', async () => {
+    const ctx = setup();
+    await ctx.call('POST', '/coordinate', { parent, mode: 'build', children: [{ ...child, buildSessionId: 'ses_watch', buildState: 'running' }] });
+    expect(ctx.store.files.get('coordinators.json')).toMatchObject({
+      ses_watch: { coordinator: 'ses_build', identifier: 'ENG-5', parent: 'INF-1' },
+    });
+    await deliver(ctx, finished({ session: { id: 'ses_watch', parentId: null } }));
+    expect(ctx.calls.sent.some(([sessionId, text]) => sessionId === 'ses_build' && text.includes('ENG-5 finished a turn'))).toBe(true);
+    // One wake per finish.
+    expect((ctx.store.files.get('coordinators.json') as Record<string, unknown>).ses_watch).toBeUndefined();
+  });
+
+  test('reads a project\'s remote so its repository is known without opening it', async () => {
+    const ctx = setup({ remote: async (directory) => directory === REPO ? 'git@gitlab.com:acme/api.git' : null });
+    expect((await ctx.call('POST', '/repo-remote', { directory: REPO })).body).toEqual({ ok: true, url: 'git@gitlab.com:acme/api.git' });
+    expect((await ctx.call('POST', '/repo-remote', { directory: WT })).body).toEqual({ ok: true, url: null });
+    expect((await ctx.call('POST', '/repo-remote', { directory: 'relative' })).body.ok).toBe(false);
+  });
+
+  test('a child without a worktree directory is left out', async () => {
+    const ctx = setup();
+    const { body } = await ctx.call('POST', '/coordinate', { parent, mode: 'auto', children: [{ ...child, directory: 'relative' }] });
+    expect(body).toMatchObject({ ok: false });
+  });
+});
+
+describe('worktree titles', () => {
+  const push = async (ctx: ReturnType<typeof setup>, title: string) =>
+    await ctx.call('POST', '/snapshot', { directory: WT, myIssues: [{ identifier: 'ENG-5', title, state: 'Todo' }] });
+
+  test('names the worktree a frame just made, and remembers it', async () => {
+    const ctx = setup();
+    const { body } = await ctx.call('POST', '/worktree-title', { identifier: 'eng-5', title: 'Slow login', directory: `${WT}/`, sessionId: 'ses_1' });
+    expect(body).toMatchObject({ ok: true, directory: WT, changed: true });
+    expect(ctx.calls.title).toEqual([[WT, { identifier: 'ENG-5', title: 'Slow login', sessionId: 'ses_1' }]]);
+    expect(ctx.store.files.get('titles.json')).toMatchObject({
+      'ENG-5': { directory: WT, mapped: REPO, title: 'Slow login', sessionId: 'ses_1' },
+    });
+  });
+
+  test('finds the worktree on the issue branch when the caller has no directory', async () => {
+    const ctx = setup();
+    await push(ctx, 'Slow login');
+    const { body } = await ctx.call('POST', '/worktree-title', { identifier: 'ENG-5', title: 'Slow login' });
+    expect(body).toMatchObject({ ok: true, directory: WT });
+    expect(ctx.calls.title).toEqual([[WT, { identifier: 'ENG-5', title: 'Slow login' }]]);
+  });
+
+  test('asks for the issue title alone when no worktree is on its branch', async () => {
+    const ctx = setup();
+    const { reply, body } = await ctx.call('POST', '/worktree-title', { identifier: 'ENG-9', title: 'Other' });
+    expect(reply?.status).toBe(404);
+    expect(body.ok).toBe(false);
+    expect(ctx.calls.title).toEqual([]);
+  });
+
+  test('rewrites the title when the issue is renamed', async () => {
+    const ctx = setup();
+    await push(ctx, 'Slow login');
+    await ctx.call('POST', '/worktree-title', { identifier: 'ENG-5', title: 'Slow login' });
+    await push(ctx, 'Faster login');
+    expect(ctx.calls.title.map(([, input]) => input.title)).toEqual(['Slow login', 'Faster login']);
+    expect(ctx.store.files.get('titles.json')).toMatchObject({ 'ENG-5': { title: 'Faster login' } });
+  });
+
+  test('a name a person set is left alone, and no longer followed', async () => {
+    const ctx = setup({ title: async () => ({ changed: false, reason: 'manual', title: 'Staging release pin' }) });
+    await push(ctx, 'Slow login');
+    const { body } = await ctx.call('POST', '/worktree-title', { identifier: 'ENG-5', title: 'Slow login' });
+    expect(body).toMatchObject({ ok: true, changed: false, reason: 'manual' });
+    expect(ctx.store.files.has('titles.json')).toBe(false);
+    await push(ctx, 'Faster login');
+    expect(ctx.calls.title).toEqual([]);
+  });
+
+  test('a plan names the worktree it starts in, with the plan session', async () => {
+    const ctx = setup();
+    await ctx.call('POST', '/plan', { identifier: 'ENG-5', directory: WT, issueTitle: 'Slow login' });
+    expect(ctx.calls.title).toEqual([[WT, { identifier: 'ENG-5', title: 'Slow login', sessionId: 'ses_build' }]]);
+  });
+
+  test('a click forces the name over one a person set', async () => {
+    const ctx = setup({ title: async (directory, input) => input.force ? { changed: true, title: 'ENG-5 Slow login', branch: 'x' } : { changed: false, reason: 'manual', title: 'Staging release pin' } });
+    await push(ctx, 'Slow login');
+    const allowed = (await ctx.call('POST', '/worktree-title', { identifier: 'ENG-5', title: 'Slow login' })).body;
+    const forced = (await ctx.call('POST', '/worktree-title', { identifier: 'ENG-5', title: 'Slow login', force: true })).body;
+    expect(allowed).toMatchObject({ changed: false, reason: 'manual' });
+    expect(forced).toMatchObject({ ok: true, changed: true });
+    expect(ctx.store.files.get('titles.json')).toMatchObject({ 'ENG-5': { title: 'Slow login' } });
+  });
+
+  test('a detached worktree is not named', async () => {
+    const ctx = setup({ title: async () => ({ changed: false, reason: 'detached' }) });
+    await push(ctx, 'Slow login');
+    const { body } = await ctx.call('POST', '/worktree-title', { identifier: 'ENG-5', title: 'Slow login' });
+    expect(body).toMatchObject({ ok: true, changed: false, reason: 'detached' });
+  });
+});

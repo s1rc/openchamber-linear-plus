@@ -61,20 +61,45 @@ const saved = (data: IssueUpdateResult): IssueRow => {
   return data.issueUpdate.issue;
 };
 
+/** One issue's writes run in order, so a slow response cannot undo a newer edit. */
+const writeQueues = new Map<string, Promise<unknown>>();
+
+const serial = <T,>(id: string, run: () => Promise<T>): Promise<T> => {
+  const previous = writeQueues.get(id) ?? Promise.resolve();
+  const next = previous.then(run, run);
+  const tail = next.then(() => undefined, () => undefined);
+  writeQueues.set(id, tail);
+  void tail.then(() => { if (writeQueues.get(id) === tail) writeQueues.delete(id); });
+  return next;
+};
+
 /** One property edit: shown at once, then replaced by what Linear saved, or rolled back. */
 export const updateIssue = async (issue: Pick<IssueRow, 'id' | 'identifier'>, change: Change): Promise<IssueRow> => {
   const rollback = patchIssue(issue.id, change.patch);
   try {
-    const row = saved(await gql<IssueUpdateResult>(ISSUE_UPDATE, { id: issue.id, input: change.input }));
-    patchIssue(issue.id, row);
-    refreshKey(`issue:${issue.identifier}`);
+    const row = await serial(issue.id, async () => saved(await gql<IssueUpdateResult>(ISSUE_UPDATE, { id: issue.id, input: change.input })));
+    // A milestone the project does not take comes back unchanged with success still true: say so instead of
+    // showing a change Linear did not keep.
+    if ('projectMilestoneId' in change.input && (row.projectMilestone?.id ?? null) !== (change.input.projectMilestoneId ?? null)) {
+      throw new LinearError('graphql', `Linear did not keep that milestone on ${issue.identifier}. It may belong to another project, or the issue's project does not take milestones.`);
+    }
+    // This change's fields win over the mutation's row: a read replica can return the value from before the write.
+    patchIssue(issue.id, { ...row, ...change.patch });
+    // Read back a moment after the write, not at once: a read replica can still hold the value from before it.
+    const later = (run: () => void) => setTimeout(run, 1_200);
+    later(() => refreshKey(`issue:${issue.identifier}`));
     // A status change moves a parent's "2/3" sub-issue count.
     if ('stateId' in change.input) invalidate('children:');
-    // Milestone filters and the project overview's counts depend on this assignment.
+    // Milestone filters decide which issues a list holds, so the row must leave or join the filtered list, not
+    // just change a field. Reload now, and again once a slow read replica has caught up.
     if ('projectMilestoneId' in change.input || 'projectId' in change.input) {
-      invalidate('issues:');
-      invalidate('view-issues:');
-      invalidate('milestone-counts:');
+      const reload = () => {
+        invalidate('issues:');
+        invalidate('view-issues:');
+        invalidate('milestone-counts:');
+      };
+      reload();
+      later(reload);
     }
     if ('parentId' in change.input) {
       invalidate('issues:');

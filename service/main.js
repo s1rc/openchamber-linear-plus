@@ -520,6 +520,10 @@ var handoffPrompt = (input) => {
     where.push(`The plan split these parts into separate Linear issues; leave them out of this build: ${split.map((t) => `"${t.replace(/\s+/g, " ").trim().slice(0, 160)}"`).join(", ")}.`);
   }
   const finish = input.review && input.review.mode !== "off" ? reviewSteps(input.review.mode, input.identifier, input.review.reviewers) : ["Implement this plan now. Follow its steps in order, run the project's tests, and report what changed."];
+  const amendment = [
+    "If new evidence means the plan itself must change, stop and report the evidence to the user or coordinator. Do not implement an unrecorded amendment. The plan must be amended and written to the issue before you continue.",
+    ""
+  ];
   const execution = input.workflow?.recommendation === "workflow" ? [
     `The plan has ${input.workflow.units.length} similar, independent units in this checkout. Use the openchamber_workflow tool for implementation: ${input.workflow.units.map((unit) => JSON.stringify(unit)).join(", ")}.`,
     "Write one agent task per unit, with the relevant plan steps and a required report of changes and tests. Use parallel only for independent units and preserve every dependency in the plan. Omit agent and model so each workflow agent inherits this build session's settings. Do not add a separate acceptance model.",
@@ -529,7 +533,7 @@ var handoffPrompt = (input) => {
     "The plan crosses repository or permission boundaries. Do not use Workflow for this build: workflow agents inherit this session's folder. Work only in the current repository and leave work assigned to separate issues or repositories out of this build.",
     ""
   ] : [];
-  return [head, "", ...where, "", "Plan:", "---", body, "---", "", ...execution, ...finish].join(`
+  return [head, "", ...where, "", "Plan:", "---", body, "---", "", ...execution, ...amendment, ...finish].join(`
 `);
 };
 var reviewerNames = (reviewers) => {
@@ -539,7 +543,6 @@ var reviewerNames = (reviewers) => {
 var reviewSteps = (mode, identifier, reviewers) => {
   const names = reviewerNames(reviewers);
   const who = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
-  const requestLabels = names.map((name) => `"Request Review From ${name}" and "Request Full Review From ${name}"`).join("; ");
   const open = mode === "auto" ? `2. Commit with a message that starts with ${identifier}, push this branch, and open a merge request (or pull request) assigned to me, with a title that starts with "${identifier}:" and a link to the Linear issue. I authorize these three steps.` : "2. Commit, push and open the merge request the way you normally offer them: show me those options and wait for my choice. Once the merge request exists, keep going without asking except for the review-request, decision and merge cards below.";
   return [
     "Implement this plan now. Follow its steps in order, then finish the work in these steps:",
@@ -548,10 +551,10 @@ var reviewSteps = (mode, identifier, reviewers) => {
     open,
     "3. Watch the merge request's pipeline until it passes or fails: check it about once a minute with a short sleep, for at most 20 minutes. Fix failures you caused, push, and watch again.",
     `4. Read every unresolved review comment written by ${who} (AI reviewers) on the merge request. Match the configured name or the bot account's username; CodeRabbit can use an instance-specific bot account. For each comment, fix it, or if you disagree, say why in a reply. You may reply to and resolve the threads those AI reviewers started, and only those: do not reply to, resolve or edit anyone else's threads.`,
-    `5. After each push, wait up to 15 minutes for ${who} and the pipeline to run again, then handle any new AI comments the same way. If a reviewer has not responded when the wait ends, stop watching and show me one card per unanswered reviewer, with its two buttons (${requestLabels}) and "Cancel". Only post a request after I click its button. For CodeRabbit the commands are @coderabbitai review and @coderabbitai full review; when its existing MR comments use a different bot username, mention that actual username instead, keeping review or full review as the command. For another reviewer, use its documented equivalent commands. After a request, watch again. Cancel leaves the review unrequested and continues to step 7. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
+    `5. After each push, wait up to 15 minutes for ${who} and the pipeline to run again, then handle any new AI comments the same way. A reviewer that answers "Review finished", "already reviewed" or that it does not re-review already reviewed commits has nothing new for this push: stop asking it, treat its threads as done, and go on. Do not post a review command on your own; a reviewer that reviews on push already has it, and repeating the plain review command is a no-op when there are no new commits. If I ask for a re-review, use the reviewer's full-review command, which re-reads every commit: for CodeRabbit that is @coderabbitai full review, and when its comments come from an instance bot account, that account's username instead. If a reviewer stays silent, say so in your final message instead of requesting it. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
     "6. If a comment needs a decision from me, ask me. When I answer, apply it, push, and go back to step 5: close out any new AI comments before you finish. Never finish while an AI comment is unresolved without telling me why.",
     "7. When the pipeline is green and no AI thread is unresolved, read the merge request's approval rules and merge status. If any required approval is outstanding, watch the merge request for changes and check again when it changes. Optional approvals never block. Do not offer a merge while a required approval is outstanding.",
-    '8. When every required approval is satisfied (zero required approvals counts) and the merge request is mergeable, stop watching and show me one card with "Merge" and "Cancel". Do not merge unless I click Merge; that click authorizes the merge. Cancel leaves the merge request unmerged. If it is not mergeable, report the blocker instead of showing the card. Finish with one message: the merge request link, pipeline status, approval and merge state, and a list of the AI comments you fixed, replied to or left for me.'
+    '8. When every required approval is satisfied (zero required approvals counts) and the merge request is mergeable, stop watching and show me one card with "Merge" and "Cancel". Do not merge unless I click Merge; that click authorizes the merge. Cancel leaves the merge request unmerged. If it is not mergeable, report the blocker instead of showing the card. Finish with one message: the merge request link, pipeline status, approval and merge state, a list of the AI comments you fixed, replied to or left for me, and any reviewer that stayed silent.'
   ];
 };
 var cleanModel = (value) => {
@@ -644,6 +647,14 @@ var childCall = (directory, title, choice, marker) => [
   ...choice.model ? [`- model: ${JSON.stringify(choice.model)}`] : [],
   `- prompt: everything between the ${marker} START and ${marker} END lines at the end of this message, word for word, without those two lines`
 ];
+var pendingPlanCall = (sessionId, choice) => [
+  "Call the openchamber tool with action session.send and these fields:",
+  `- sessionId: ${JSON.stringify(sessionId)}`,
+  `- agent: ${JSON.stringify(choice.agent)}`,
+  ...choice.model ? [`- model: ${JSON.stringify(choice.model)}`] : [],
+  "- returnResult: true",
+  "- prompt: everything between the PLAN PROMPT START and PLAN PROMPT END lines at the end of this message, word for word, without those two lines"
+];
 var titled = (identifier, issueTitle) => `${identifier}${issueTitle ? ` (${issueTitle.replace(/\s+/g, " ").trim().slice(0, 160)})` : ""}`;
 var leadPlanPrompt = (input) => {
   const where = `${input.directory}${input.branch ? `, on branch ${input.branch}` : ""}`;
@@ -684,6 +695,80 @@ var leadBuildPrompt = (input) => [
   "BUILD PROMPT END"
 ].join(`
 `);
+var syncPlansPrompt = (identifier) => [
+  `The user clicked Write plans to Linear for ${identifier}. Do this now for the parent and every child in this run.`,
+  "",
+  "1. Read each child's existing plan session and use its latest finished plan, including any amended plan. Read your dispatched build reports for verified findings and plan adjustments. Do not invent a plan where none is finished.",
+  "2. Write the current plan, relevant verified findings, and plan adjustments to the parent and each child issue. Preserve the rest of each description. Replace an existing `## Plan` section instead of appending a duplicate. Put findings and adjustments under clear headings. For a plan over 6,500 characters, use a concise description section and a linked full-plan document with the complete text. If an issue is already current, do not rewrite it.",
+  "3. Reply with one line per issue: written, already current, skipped because no finished plan exists, or failed, with the issue link.",
+  "",
+  "This click authorizes writes to the parent and child Linear issues only. Do not edit code, change issue statuses, start or restart builds, or create merge requests."
+].join(`
+`);
+var coordinatorRules = (mode) => {
+  const plan = mode !== "build";
+  const build = mode !== "plan";
+  return [
+    "Rules that hold for every child:",
+    "- You never plan, build, run commands or edit files yourself. Each child issue goes to its own session, and you check what it hands back.",
+    "- Create a child session only with the openchamber tool, action session.create, exactly as written for that child: ownWork true, the directory, title, agent and model, and the prompt between its marker lines. Never start the same child twice.",
+    "- When an unfinished plan session is named below, reuse that session with session.send exactly as written. Never leave it beside a second plan session for the same child.",
+    "- A child that already has a build session is adopted, never started again: read its state and its last reply, report it, and use session.send when the user asks it to continue.",
+    "- A child's questions come to you. Ask the user every question exactly as the child wrote it and wait. Never answer a child's question yourself, even when the issue or code seems to answer it. Send the user's answer back with session.send, and keep relaying until the child has no more questions.",
+    "- Check every answer: what changed and where, the tests and checks it ran and what they showed, and anything left. An answer without that proof, or with work left, goes back to the child as unfinished.",
+    "- Before starting each build, write the checked plan to the child's Linear issue. Check the description first: replace its `## Plan` section if present, otherwise append one, and never append a duplicate. Include related repositories when the plan names other issues. If the plan is over 6,500 characters, use a concise description section and create a linked full-plan document with the complete text. If the same plan is already written, skip the write. Use the Linear tools (`save_issue`, and `save_document` for the full plan). The user authorized this plan write when starting the run.",
+    "- If new evidence changes an earlier plan's scope, sequence, files, ownership or validation, stop the affected build. Send the evidence to that child's existing plan session and ask for the full amended plan. Check it, write it to the issue as above, then resume or start the build with the amended plan. Never treat a material plan change as an informal build deviation.",
+    "- A child starts only after the children it depends on are done. On a failure, start none of its dependents: report the failure and wait for the user.",
+    plan && build ? "- For each child in the order below: start its plan if it has none, relay its questions, check the plan, then start its build from that plan. Finish one child before the next." : plan ? "- Start each child's plan in the order below, relay its questions, and check the plan. Skip a child whose plan is already ready and say so; do not start a build, even when a plan looks ready." : "- Start each child's build in the order below from its ready plan. Do not plan anything.",
+    "- If the user later names one child or one step, do exactly that and report, leaving the other children where they are. Anything already started is not started again.",
+    "- Keep the run visible: your reply after each step says which child is running, which is done, and what comes next. The user can ask for status at any time; answer with one line per child and its session.",
+    "- When the run is done, reply with one line per child: its state, what changed, and the merge request link when there is one."
+  ];
+};
+var coordinationPrompt = (input) => {
+  const child = (entry) => {
+    const lines = [
+      `### ${entry.identifier}${entry.self ? " (the parent issue itself)" : ""}${entry.issueTitle ? `: ${entry.issueTitle.replace(/\s+/g, " ").trim().slice(0, 160)}` : ""}`,
+      `Worktree: ${entry.directory}${entry.branch ? `, branch ${entry.branch}` : ""}.`,
+      entry.dependsOn.length ? `Start only after these are done: ${entry.dependsOn.join(", ")}.` : "Depends on nothing."
+    ];
+    const ready = entry.planSessionId?.trim();
+    if (input.mode === "build" && !ready)
+      lines.push("No plan is ready for this child; leave it out of this run and say so in your report.");
+    if (ready)
+      lines.push(`Its plan is ready in session ${ready}. Read it with session.messages, sessionId ${ready}, lastAssistant true. Do not plan it again.`);
+    if (input.mode !== "build" && !ready && entry.planPrompt?.trim()) {
+      const pending = entry.pendingPlanSessionId?.trim();
+      if (pending) {
+        lines.push("", `Its plan session ${pending} already exists in this worktree but has no finished plan. Do not create another plan session. Read its state with session.status and its messages with session.messages, sessionId ${pending}. If it is busy, wait for its answer. If it is waiting for an answer, relay its question. If it already holds a finished plan, use that plan and skip the send.`, "If it is idle without a finished plan, start or continue the plan in that same session:", ...pendingPlanCall(pending, entry.planChoice ?? { agent: "plan" }), "", "PLAN PROMPT START", entry.planPrompt.trim(), "PLAN PROMPT END");
+      } else {
+        lines.push("", "Start its plan session:", ...childCall(entry.directory, `${entry.identifier} plan`, entry.planChoice ?? { agent: "plan" }, "PLAN PROMPT"), "", "PLAN PROMPT START", entry.planPrompt.trim(), "PLAN PROMPT END");
+      }
+    }
+    const existingBuild = entry.buildSessionId?.trim();
+    if (existingBuild) {
+      lines.push("", `Its build already exists in session ${existingBuild}${entry.buildState ? ` (${entry.buildState})` : ""}. Adopt it: do not start another. Read its state with session.status and its last reply with session.messages, sessionId ${existingBuild}, lastAssistant true, then report it. You are messaged automatically when it finishes a turn. Continue it with session.send and returnResult true, so its next answer comes back to you, only when the user asks.`);
+    }
+    if (entry.self && !existingBuild && entry.buildPrompt?.trim()) {
+      lines.push("", `Before starting its build, look for a session titled \`${entry.identifier} build\` in its directory with session.list. If one exists, adopt it instead of creating another.`);
+    }
+    if (input.mode !== "plan" && !existingBuild && entry.buildPrompt?.trim()) {
+      lines.push("", "Start its build session once its plan is ready:", ...childCall(entry.directory, `${entry.identifier} build`, entry.buildChoice ?? { agent: "build" }, "BUILD PROMPT"), "", "Wherever the build text says {{PLAN}}, put the plan in full, word for word, as it was handed to you. Do not shorten it.", "", "BUILD PROMPT START", entry.buildPrompt.trim(), "BUILD PROMPT END");
+    }
+    return lines;
+  };
+  return [
+    `You coordinate the child work of Linear issue ${titled(input.parent.identifier, input.parent.issueTitle)} in ${input.parent.directory}. The user talks to you for all of it.`,
+    "",
+    ...coordinatorRules(input.mode),
+    "",
+    "Child order:",
+    ...input.children.map((entry) => `- ${entry.identifier}${entry.dependsOn.length ? ` after ${entry.dependsOn.join(", ")}` : ""}`),
+    "",
+    ...input.children.flatMap((entry) => [...child(entry), ""])
+  ].join(`
+`);
+};
 
 // src/service/instructions.ts
 var INSTRUCTIONS_TARGET = 800;
@@ -884,6 +969,15 @@ var ISSUES = `
     issues(first: 100, after: $after, filter: $filter) {
       nodes { ${ISSUE_ROW} }
       ${PAGE}
+    }
+  }
+`;
+var PARENT_SUMMARY = `
+  query ParentSummary($id: String!) {
+    issue(id: $id) {
+      id identifier title url
+      state { ${STATE} }
+      children(first: 50) { nodes { id state { type } } }
     }
   }
 `;
@@ -1271,6 +1365,7 @@ var ALL_DOCUMENTS = {
   CHILD_ISSUES,
   ISSUE_EXTRAS,
   ISSUE_DETAIL,
+  PARENT_SUMMARY,
   STATUS_COUNTS,
   STATUS_MINE,
   ISSUES_BY_IDENTIFIER: issuesByIdentifier(["ENG-1", "ENG-2"]),
@@ -1861,9 +1956,12 @@ var CACHE_STALE_MS = 10 * 60000;
 var KEY_TTL_MS = 60000;
 var LIVE_SEARCH_MS = 1200;
 var SEEN_MAX = 50;
+var TITLES_MAX = 200;
 var DEBUG_FLAG = "debug-events";
 var NOT_A_PLAN = "The last reply in that session is not a plan. Ask the session to repeat the final plan in full, then try again.";
 var IDENTIFIER = /^[A-Za-z][A-Za-z0-9]{0,6}-\d{1,9}$/;
+var WATCH_MAX = 100;
+var WATCH_TTL_MS = 14 * 24 * 60 * 60000;
 var EXTRAS_KEPT = 40;
 var EXTRAS_SHOWN_MS = 14 * 24 * 60 * 60000;
 var isObject2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1888,6 +1986,8 @@ var createApp = (deps) => {
   let drafts = store.load("drafts.json", { drafts: [] }).drafts;
   let handoffs = store.load("handoffs.json", { pending: [], builds: {} });
   let worktrees = store.load("worktrees.json", {});
+  let titles = store.load("titles.json", {});
+  let watches = store.load("coordinators.json", {});
   const refreshed = new Map;
   const texts = new Map;
   const branchIssues = new Map;
@@ -1902,6 +2002,54 @@ var createApp = (deps) => {
   const saveDrafts = () => store.save("drafts.json", { drafts });
   const saveHandoffs = () => store.save("handoffs.json", handoffs);
   const saveWorktrees = () => store.save("worktrees.json", worktrees);
+  const saveTitles = () => store.save("titles.json", titles);
+  const saveWatches = () => store.save("coordinators.json", watches);
+  const titleWorktreeAt = async (directory, identifier, title, sessionId, force = false) => {
+    const write = deps.titleWorktree;
+    if (!write || !title.trim())
+      return null;
+    let result;
+    try {
+      result = await write(directory, { identifier, title: title.trim(), ...sessionId ? { sessionId } : {}, ...force ? { force: true } : {} });
+    } catch (error) {
+      log(`worktree title failed for ${identifier}: ${message(error)}`);
+      return null;
+    }
+    if (result.changed) {
+      titles[identifier] = { identifier, directory: trimDir(directory), mapped: mappedFor(directory) ?? "", title: title.trim(), at: now(), ...sessionId ? { sessionId } : {} };
+      const entries = Object.entries(titles);
+      if (entries.length > TITLES_MAX)
+        titles = Object.fromEntries(entries.sort((a, b) => b[1].at - a[1].at).slice(0, TITLES_MAX));
+      saveTitles();
+    } else if (result.reason === "manual" || result.reason === "detached" || result.reason === "missing") {
+      if (titles[identifier]) {
+        delete titles[identifier];
+        saveTitles();
+      }
+    }
+    return result;
+  };
+  const titledDirectory = (identifier) => {
+    const candidates = [titles[identifier]?.directory, ...Object.keys(worktrees), ...mapped()].filter((dir) => Boolean(dir));
+    for (const dir of candidates)
+      if (issueOfBranch(readBranch(dir, read)) === identifier)
+        return dir;
+    return null;
+  };
+  const syncTitles = async (folder) => {
+    const snapshot = snapshots[folder];
+    if (!snapshot || Object.keys(titles).length === 0)
+      return;
+    const issues = [snapshot.branchIssue, ...snapshot.myIssues ?? []];
+    for (const [identifier, titled] of Object.entries(titles)) {
+      if (titled.mapped !== folder)
+        continue;
+      const issue = issues.find((i) => i?.identifier === identifier);
+      if (!issue?.title || issue.title === titled.title)
+        continue;
+      await titleWorktreeAt(titled.directory, identifier, issue.title, titled.sessionId);
+    }
+  };
   const apiKey = async () => {
     if (key && now() - key.at < KEY_TTL_MS)
       return key.value;
@@ -1989,8 +2137,10 @@ var createApp = (deps) => {
     texts.delete(directory);
   };
   const refreshFolder = async (folder, fetchFresh) => {
-    if (fetchFresh)
+    if (fetchFresh) {
       await refreshCache(folder, readBranch(folder, read));
+      await syncTitles(folder).catch((error) => log(`worktree title sync failed for ${folder}: ${message(error)}`));
+    }
     await setText(folder, folder);
     for (const [dir, info] of Object.entries(worktrees))
       if (info.mapped === folder)
@@ -2063,6 +2213,11 @@ var createApp = (deps) => {
     if (trimDir(push.directory) !== trimDir(folder))
       rememberWorktree(push.directory, folder);
     try {
+      await syncTitles(folder);
+    } catch (error) {
+      log(`worktree title sync failed for ${folder}: ${message(error)}`);
+    }
+    try {
       await setText(folder, folder);
       if (trimDir(push.directory) !== trimDir(folder))
         await setText(push.directory, folder);
@@ -2070,6 +2225,39 @@ var createApp = (deps) => {
       log(`snapshot refresh failed: ${message(error)}`);
     }
     return { body: { ok: true, mapped: true } };
+  };
+  const postRepoRemote = async (raw) => {
+    const body = parse(raw);
+    const directory = typeof body.directory === "string" ? body.directory.trim() : "";
+    if (!directory.startsWith("/"))
+      return fail("Expected { directory }.", 400);
+    if (!deps.readRemote)
+      return fail("This service cannot read git remotes.", 501);
+    try {
+      const url = await deps.readRemote(directory);
+      return { body: { ok: true, url } };
+    } catch (error) {
+      log(`remote read failed for ${directory}: ${message(error)}`);
+      return { body: { ok: true, url: null } };
+    }
+  };
+  const postWorktreeTitle = async (raw) => {
+    const body = parse(raw);
+    const identifier = typeof body.identifier === "string" ? body.identifier.trim().toUpperCase() : "";
+    if (!IDENTIFIER.test(identifier))
+      return fail("Expected { identifier, title }.", 400);
+    const title = typeof body.title === "string" ? body.title.trim().slice(0, 200) : "";
+    if (!title)
+      return fail("Expected { identifier, title }.", 400);
+    const sessionId = typeof body.sessionId === "string" && body.sessionId.trim() ? body.sessionId.trim().slice(0, 120) : null;
+    const known = typeof body.directory === "string" && body.directory.startsWith("/") ? trimDir(body.directory) : null;
+    const directory = known ?? titledDirectory(identifier);
+    if (!directory)
+      return fail(`No worktree is checked out on a ${identifier} branch.`, 404);
+    const result = await titleWorktreeAt(directory, identifier, title, sessionId, body.force === true);
+    if (!result)
+      return fail("This service cannot name worktrees.", 501);
+    return { body: { ok: true, directory, ...result } };
   };
   const draftsFor = (directory) => {
     if (!directory)
@@ -2241,6 +2429,7 @@ var createApp = (deps) => {
       if (lead?.role === "lead") {
         await host.sessions.send(sessionId, leadBuildPrompt({ ...input, choice }));
         rememberSession(sessionId, { ...lead, building: true });
+        await titleWorktreeAt(lead.sessionDirectory ?? sessionDirectory, identifier, input.issueTitle ?? "", sessionId);
         handoffs.pending = handoffs.pending.filter((h) => h.sessionId !== sessionId);
         saveHandoffs();
         return { body: { ok: true, sessionId, directory: sessionDirectory, lead: true } };
@@ -2252,6 +2441,7 @@ var createApp = (deps) => {
         ...choice
       });
       rememberSession(started.sessionId, { identifier, directory: folder ?? sessionDirectory, createdAt: now(), role: "build", sessionDirectory, title: `${identifier} build` });
+      await titleWorktreeAt(started.directory ?? sessionDirectory, identifier, input.issueTitle ?? "", started.sessionId);
       handoffs.pending = handoffs.pending.filter((h) => h.sessionId !== sessionId);
       saveHandoffs();
       return { body: { ok: true, sessionId: started.sessionId, directory: started.directory ?? sessionDirectory } };
@@ -2269,6 +2459,9 @@ var createApp = (deps) => {
     if (!IDENTIFIER.test(identifier) || !directory.startsWith("/"))
       return fail("Expected { identifier, directory }.", 400);
     const lead = typeof body.lead === "string" && body.lead.trim() ? body.lead.trim().slice(0, 120) : body.lead === true;
+    const reuseSessionId = typeof body.sessionId === "string" && /^ses_[A-Za-z0-9]+$/.test(body.sessionId) ? body.sessionId : null;
+    if (reuseSessionId && lead)
+      return fail("A reused plan session cannot also be a lead.", 400);
     const key = `plan:${directory}:${identifier}`;
     if (starting.has(key))
       return fail("A plan is already starting for that issue.");
@@ -2287,6 +2480,16 @@ var createApp = (deps) => {
         scale: typeof body.scale === "string" ? body.scale : null
       };
       const choice = sessionChoice("plan", mapping, config.defaults, { model: body.model });
+      if (reuseSessionId) {
+        const status = await host.sessions.status(reuseSessionId);
+        if (status.status !== "idle")
+          return fail("That plan session is running or waiting for an answer. Refresh its state instead of starting another.");
+        await host.sessions.send(reuseSessionId, planPrompt(input));
+        rememberSession(reuseSessionId, { identifier, directory: folder ?? directory, createdAt: now(), role: "plan", sessionDirectory: directory, title: `${identifier} plan` });
+        await titleWorktreeAt(directory, identifier, input.issueTitle ?? "", reuseSessionId);
+        saveHandoffs();
+        return { body: { ok: true, sessionId: reuseSessionId, directory, reused: true } };
+      }
       if (lead) {
         const prompt = leadPlanPrompt({ ...input, choice });
         const title = typeof body.leadTitle === "string" && body.leadTitle.trim() ? body.leadTitle.trim().slice(0, 200) : `${identifier} lead`;
@@ -2301,6 +2504,7 @@ var createApp = (deps) => {
           sessionDirectory = started.directory ?? directory;
         }
         rememberSession(sessionId, { identifier, directory: folder ?? directory, createdAt: now(), role: "lead", sessionDirectory, title });
+        await titleWorktreeAt(sessionDirectory, identifier, input.issueTitle ?? "", sessionId);
         saveHandoffs();
         return { body: { ok: true, sessionId, directory: sessionDirectory, lead: true } };
       }
@@ -2311,6 +2515,7 @@ var createApp = (deps) => {
         ...choice
       });
       rememberSession(started.sessionId, { identifier, directory: folder ?? directory, createdAt: now(), role: "plan", sessionDirectory: directory, title: `${identifier} plan` });
+      await titleWorktreeAt(started.directory ?? directory, identifier, input.issueTitle ?? "", started.sessionId);
       saveHandoffs();
       return { body: { ok: true, sessionId: started.sessionId, directory: started.directory ?? directory } };
     } catch (error) {
@@ -2318,6 +2523,108 @@ var createApp = (deps) => {
       return fail(message(error));
     } finally {
       starting.delete(key);
+    }
+  };
+  const postSyncPlans = async (raw) => {
+    const body = parse(raw);
+    const identifier = typeof body.identifier === "string" ? body.identifier.trim().toUpperCase() : "";
+    const sessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+    if (!IDENTIFIER.test(identifier) || !/^ses_[A-Za-z0-9]+$/.test(sessionId))
+      return fail("Expected { identifier, sessionId }.", 400);
+    try {
+      await host.sessions.send(sessionId, syncPlansPrompt(identifier));
+      return { body: { ok: true } };
+    } catch (error) {
+      log(`plan sync failed for ${identifier}: ${message(error)}`);
+      return fail(message(error));
+    }
+  };
+  const startCoordinate = async (raw) => {
+    const body = parse(raw);
+    const parent = isObject2(body.parent) ? body.parent : {};
+    const identifier = typeof parent.identifier === "string" ? parent.identifier.trim().toUpperCase() : "";
+    const directory = typeof parent.directory === "string" ? parent.directory.trim() : "";
+    if (!IDENTIFIER.test(identifier) || !directory.startsWith("/"))
+      return fail("Expected { parent: { identifier, directory }, mode, children }.", 400);
+    const mode = body.mode === "plan" || body.mode === "build" ? body.mode : "auto";
+    const planBudget = Math.min(8000, Math.floor(40000 / Math.max(1, Array.isArray(body.children) ? body.children.length : 1)));
+    const children = [];
+    for (const value of (Array.isArray(body.children) ? body.children : []).slice(0, 6)) {
+      if (!isObject2(value))
+        continue;
+      const childIdentifier = typeof value.identifier === "string" ? value.identifier.trim().toUpperCase() : "";
+      const childDirectory = typeof value.directory === "string" ? value.directory.trim() : "";
+      if (!IDENTIFIER.test(childIdentifier) || !childDirectory.startsWith("/"))
+        continue;
+      const title = typeof value.issueTitle === "string" ? value.issueTitle.trim().slice(0, 200) : "";
+      const branch = typeof value.branch === "string" ? value.branch.trim().slice(0, 200) : null;
+      const dependsOn = (Array.isArray(value.dependsOn) ? value.dependsOn : []).flatMap((dependency) => typeof dependency === "string" ? [dependency.trim().toUpperCase()] : []).filter((dependency) => IDENTIFIER.test(dependency) && dependency !== childIdentifier).slice(0, 12);
+      const planSessionId = typeof value.planSessionId === "string" && /^ses_[A-Za-z0-9]+$/.test(value.planSessionId) ? value.planSessionId : null;
+      const planSessionTitle = typeof value.planSessionTitle === "string" ? value.planSessionTitle.trim().slice(0, 200) : null;
+      const pendingPlanSessionId = !planSessionId && typeof value.pendingPlanSessionId === "string" && /^ses_[A-Za-z0-9]+$/.test(value.pendingPlanSessionId) ? value.pendingPlanSessionId : null;
+      const buildSessionId = typeof value.buildSessionId === "string" && /^ses_[A-Za-z0-9]+$/.test(value.buildSessionId) ? value.buildSessionId : null;
+      const buildState = typeof value.buildState === "string" ? value.buildState.trim().slice(0, 20) : null;
+      const folder = mappedFor(childDirectory);
+      const mapping = folder ? config.directories[folder] : undefined;
+      const planChoice = sessionChoice("plan", mapping, config.defaults);
+      const buildChoice = sessionChoice("build", mapping, config.defaults);
+      const planText = mode !== "build" && !planSessionId ? typeof value.planPrompt === "string" && value.planPrompt.trim() ? value.planPrompt.trim().slice(0, planBudget) : planPrompt({ identifier: childIdentifier, issueTitle: title, branch, directory: childDirectory, context: `Linear issue ${childIdentifier}${title ? ` (${title})` : ""}.`, child: true }).slice(0, planBudget) : null;
+      const buildPrompt = mode !== "plan" && !buildSessionId && (planSessionId || planText) ? handoffPrompt({
+        identifier: childIdentifier,
+        issueTitle: title,
+        branch,
+        directory: childDirectory,
+        planSessionTitle,
+        plan: "{{PLAN}}",
+        review: reviewChoice(mapping, config.defaults)
+      }) : null;
+      children.push({
+        identifier: childIdentifier,
+        issueTitle: title,
+        self: value.self === true,
+        directory: childDirectory,
+        branch,
+        dependsOn,
+        planSessionId,
+        planSessionTitle,
+        pendingPlanSessionId,
+        planPrompt: planText,
+        buildPrompt,
+        buildSessionId,
+        buildState,
+        planChoice,
+        buildChoice
+      });
+    }
+    if (children.length === 0)
+      return fail("No child issue had a worktree directory to coordinate.");
+    if (mode === "build" && !children.some((child) => child.planSessionId || child.buildSessionId))
+      return fail("No child has a ready plan or a build to continue.");
+    const prompt = coordinationPrompt({ parent: { identifier, issueTitle: typeof parent.issueTitle === "string" ? parent.issueTitle : null, directory }, mode, children });
+    if (prompt.length > 60000)
+      return fail("Too many children for one coordinator; coordinate them in smaller groups.");
+    const parentFolder = mappedFor(directory);
+    const choice = sessionChoice("build", parentFolder ? config.directories[parentFolder] : undefined, config.defaults);
+    try {
+      const started = await host.sessions.start({
+        prompt,
+        directory,
+        title: `${identifier} coordinator`,
+        agent: choice.agent,
+        ...choice.model ? { model: choice.model } : {}
+      });
+      for (const child of children) {
+        if (!child.buildSessionId)
+          continue;
+        watches[child.buildSessionId] = { coordinator: started.sessionId, identifier: child.identifier, parent: identifier, directory: child.directory, at: now() };
+      }
+      const live = Object.entries(watches).filter(([, watch]) => now() - watch.at < WATCH_TTL_MS).sort((a, b) => b[1].at - a[1].at).slice(0, WATCH_MAX);
+      watches = Object.fromEntries(live);
+      saveWatches();
+      return { body: { ok: true, sessionId: started.sessionId, directory: started.directory ?? directory } };
+    } catch (error) {
+      log(`coordinator failed: ${message(error)}`);
+      return fail(message(error));
     }
   };
   const plansFor = (identifier, sessionId) => Object.entries(handoffs.builds).filter(([id, b]) => (b.role === "plan" || b.role === "lead") && (!identifier || b.identifier === identifier.toUpperCase()) && (!sessionId || id === sessionId)).map(([id, b]) => ({ sessionId: id, identifier: b.identifier, directory: b.directory, sessionDirectory: b.sessionDirectory ?? b.directory, title: b.title ?? `${b.identifier} plan`, createdAt: b.createdAt })).sort((x, y) => y.createdAt - x.createdAt);
@@ -2389,9 +2696,19 @@ var createApp = (deps) => {
     if (debugOn()) {
       store.append("debug.log", JSON.stringify({ at: now(), type: event.type, session: event.session, directory: event.project.directory, linked: event.linked }));
     }
-    if (event.session.parentId)
-      return;
     if (seenEvents.includes(event.id))
+      return;
+    const watch = watches[event.session.id];
+    if (watch && event.type === "turn-finished") {
+      delete watches[event.session.id];
+      saveWatches();
+      try {
+        await host.sessions.send(watch.coordinator, `${watch.identifier} finished a turn in ${watch.directory}. Read its last reply with the openchamber tool (session.messages, lastAssistant true), check it against its plan, and report what changed, the tests and the merge request link. If it left work undone, send it back.`);
+      } catch (error) {
+        log(`could not wake the ${watch.parent} coordinator: ${message(error)}`);
+      }
+    }
+    if (event.session.parentId)
       return;
     seenEvents.push(event.id);
     if (seenEvents.length > SEEN_MAX)
@@ -2517,6 +2834,8 @@ var createApp = (deps) => {
       }
       if (path === "/snapshot" && method === "POST")
         return await postSnapshot(raw);
+      if (path === "/worktree-title" && method === "POST")
+        return await postWorktreeTitle(raw);
       if (path === "/drafts") {
         if (method === "POST")
           return postDraft(raw);
@@ -2535,6 +2854,12 @@ var createApp = (deps) => {
         return await startBuild(raw);
       if (path === "/plan" && method === "POST")
         return await startPlan(raw);
+      if (path === "/coordinate" && method === "POST")
+        return await startCoordinate(raw);
+      if (path === "/sync-plans" && method === "POST")
+        return await postSyncPlans(raw);
+      if (path === "/repo-remote" && method === "POST")
+        return await postRepoRemote(raw);
       if (path === "/plans")
         return { body: { sessions: plansFor(query.get("identifier"), query.get("sessionId")) } };
       if (path === "/choices") {
@@ -2724,6 +3049,89 @@ var listDir = (directory) => {
   }
 };
 
+// src/service/worktree-title.ts
+import { execFile } from "node:child_process";
+import fs2 from "node:fs";
+import { promisify } from "node:util";
+var run = promisify(execFile);
+var TITLE_MAX3 = 120;
+var titleLine = (identifier, title) => {
+  const text = `${identifier} ${title}`.replace(/\s+/g, " ").trim();
+  return text.length > TITLE_MAX3 ? text.slice(0, TITLE_MAX3).trimEnd() : text;
+};
+var titleAction = (current, mine, line) => {
+  if (current && current !== mine)
+    return current === line ? "same" : "manual";
+  return current === line && mine === line ? "same" : "write";
+};
+var git = async (directory, args) => {
+  try {
+    const { stdout } = await run("git", ["-C", directory, ...args], { timeout: 5000, maxBuffer: 1 << 20 });
+    return { ok: true, out: String(stdout).trim() };
+  } catch {
+    return { ok: false, out: "" };
+  }
+};
+var readKey = async (directory, key) => (await git(directory, ["config", "--get", key])).out;
+var writeKey = async (directory, key, value) => {
+  if (value)
+    return (await git(directory, ["config", key, value])).ok;
+  await git(directory, ["config", "--unset-all", key]);
+  return true;
+};
+var setWorktreeTitle = async (directory, input) => {
+  const line = titleLine(input.identifier, input.title);
+  if (!line || line === input.identifier)
+    return { changed: false, reason: "empty" };
+  const dir = directory.replace(/\/+$/, "") || "/";
+  if (!fs2.existsSync(dir))
+    return { changed: false, reason: "missing" };
+  const head = await git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (!head.out)
+    return { changed: false, reason: "detached" };
+  const branch = head.out;
+  const description = `branch.${branch}.description`;
+  const agentTitle = `branch.${branch}.openchamberAgentTitle`;
+  const sessionKey = `branch.${branch}.openchamberTitleSession`;
+  const mineKey = `branch.${branch}.linearPlusTitle`;
+  const current = await readKey(dir, description);
+  const mine = await readKey(dir, mineKey);
+  const action = input.force ? current === line && mine === line ? "same" : "write" : titleAction(current, mine, line);
+  if (action === "manual")
+    return { changed: false, reason: "manual", title: current };
+  if (action === "same")
+    return { changed: false, reason: "same", title: line };
+  if (!await writeKey(dir, description, line))
+    return { changed: false, reason: "failed" };
+  await writeKey(dir, agentTitle, line);
+  await writeKey(dir, sessionKey, input.sessionId ? `${input.sessionId} ${line}` : "");
+  await writeKey(dir, mineKey, line);
+  return { changed: true, title: line, branch };
+};
+
+// src/service/git-remote.ts
+import { execFile as execFile2 } from "node:child_process";
+import { promisify as promisify2 } from "node:util";
+var run2 = promisify2(execFile2);
+var git2 = async (directory, args) => {
+  try {
+    const { stdout } = await run2("git", ["-C", directory, ...args], { timeout: 5000, maxBuffer: 1 << 20 });
+    return String(stdout).trim();
+  } catch {
+    return "";
+  }
+};
+var readGitRemote = async (directory) => {
+  const origin = await git2(directory, ["config", "--get", "remote.origin.url"]);
+  if (origin)
+    return origin;
+  const first = (await git2(directory, ["remote"])).split(`
+`).map((line) => line.trim()).filter(Boolean)[0];
+  if (!first)
+    return null;
+  return await git2(directory, ["config", "--get", `remote.${first}.url`]) || null;
+};
+
 // src/service/main.ts
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 var dataDir = process.env.OPENCHAMBER_SERVICE_DATA_DIR || path3.join(os.homedir(), ".openchamber-linear");
@@ -2754,6 +3162,8 @@ var app = createApp({
   read: readText,
   now: Date.now,
   gqlFor: (key) => createGql(key),
+  titleWorktree: setWorktreeTitle,
+  readRemote: readGitRemote,
   log: (line) => {
     console.error(`[linear] ${line}`);
   }

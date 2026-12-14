@@ -4,6 +4,8 @@ import { toast } from '@openchamber-ext/shared-ui';
 import { useEffect, useState } from 'preact/hooks';
 import { host, useReady } from '../../shared/host.ts';
 import { Banner, Button, Switch } from '../../shared/kit.tsx';
+import { BlockerGate } from '../../shared/blocker-gate.tsx';
+import { unresolvedBlockers } from '../../shared/blockers.ts';
 import { ModelPick } from '../../shared/model-pick.tsx';
 import { MoveRow, useMoveChoice } from '../../shared/move-row.tsx';
 import { retryBranchName } from '../../shared/moves.ts';
@@ -36,6 +38,8 @@ export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetai
   const [prefLoaded, setPrefLoaded] = useState(false);
   const choice = useMoveChoice(plan ? 'plan' : 'session', issue, lastState, allowMove);
   const [model, setModel] = useState('');
+  const [acceptBlockers, setAcceptBlockers] = useState(false);
+  const blockers = unresolvedBlockers(issue);
   useEffect(() => { void getStartMoves().then(setAllowMove); }, []);
   useEffect(() => { if (plan) void getLeadMode().then(setLead, () => setLead(false)); }, [plan]);
   useEffect(() => { void getStartState(issue.team.id).then(setLastState, () => undefined).finally(() => setPrefLoaded(true)); }, [issue.team.id]);
@@ -73,7 +77,7 @@ export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetai
       footer={(
         <>
           <Button label="Cancel" variant="ghost" size="sm" onClick={onClose} />
-          <Button label={busy ? 'Starting...' : made ? 'Retry in That Worktree' : plan ? 'Start Plan' : 'Start Session'} size="sm" disabled={busy || !prefLoaded} onClick={() => { void start(); }} />
+          <Button label={busy ? 'Starting...' : made ? 'Retry in That Worktree' : plan ? 'Start Plan' : 'Start Session'} size="sm" disabled={busy || !prefLoaded || (blockers.length > 0 && !acceptBlockers)} onClick={() => { void start(); }} />
         </>
       )}
     >
@@ -89,6 +93,7 @@ export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetai
         disabled={Boolean(existing) || busy}
         onChange={setWorktree}
       />
+      <BlockerGate blockers={blockers} accepted={acceptBlockers} onChange={setAcceptBlockers} action={plan ? 'Start plan anyway' : 'Start session anyway'} />
       <MoveRow choice={choice} disabled={busy} />
       {plan && <ModelPick role="plan" directory={directory} value={model} onChange={setModel} disabled={busy} />}
       <div class="sui-muted sui-small">

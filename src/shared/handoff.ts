@@ -11,12 +11,28 @@ import { isWorkflowAssessment, type WorkflowAssessment } from './workflow-fit.ts
 import { projectForDirectory } from './start-session.ts';
 
 /** Looks for a build source across every registered OpenChamber project, not only the folder currently open. */
+/** Sessions per project, shared for a few seconds: one dialog reads every child, and each read scans every project. */
+const SESSIONS_FRESH_MS = 15_000;
+const sessionsCache = new Map<string, { at: number; sessions: GuestSessionRecord[] }>();
+
+const allSessions = async (): Promise<GuestSessionRecord[]> => {
+  const projects = (await host.listProjects())?.projects ?? [];
+  const now = Date.now();
+  const lists = await Promise.all(projects.map(async (project) => {
+    const cached = sessionsCache.get(project.id);
+    if (cached && now - cached.at < SESSIONS_FRESH_MS) return cached.sessions;
+    const sessions = (await host.listSessions(project.id).catch(() => null))?.sessions;
+    if (!sessions) return cached?.sessions ?? [];
+    sessionsCache.set(project.id, { at: Date.now(), sessions });
+    return sessions;
+  }));
+  return lists.flat();
+};
+
 export const findBuildSource = async (directory: string | null, identifier: string): Promise<BuildSource | null> => {
   const plans = await planSessions(identifier);
   try {
-    const projects = (await host.listProjects())?.projects ?? [];
-    const snapshots = await Promise.all(projects.map((project) => host.listSessions(project.id).catch(() => null)));
-    const sessions = snapshots.flatMap((snapshot) => snapshot?.sessions ?? []);
+    const sessions = await allSessions();
     const found = pickBuildSource(sessions, identifier, new Set(plans.map((p) => p.sessionId)));
     if (found) return found;
   } catch {
@@ -100,7 +116,7 @@ export const previewPlan = async (input: { source: Pick<BuildSource, 'sessionId'
  * Asks the service to start the plan session in a folder with the plan agent and model from Settings, or `model` for this one.
  * `lead`: the plan goes to a lead session instead, the one named (made with the worktree) or a new one for `true`.
  */
-export const requestPlan = async (input: { identifier: string; directory: string; issueTitle: string; context: string; repositories?: { name: string; confirmed: boolean }[]; model?: string; scale?: string; lead?: string | true; leadTitle?: string }): Promise<BuildStarted> => {
+export const requestPlan = async (input: { identifier: string; directory: string; issueTitle: string; context: string; repositories?: { name: string; confirmed: boolean }[]; model?: string; scale?: string; lead?: string | true; leadTitle?: string; sessionId?: string }): Promise<BuildStarted> => {
   const { model, ...rest } = input;
   const reply = await api(host, 'POST', '/plan', { body: model ? { ...rest, model } : rest, name: 'Linear+' });
   if (reply.ok === false || typeof reply.sessionId !== 'string') throw new Error(reply.error ?? 'The Linear+ service did not start the plan.');

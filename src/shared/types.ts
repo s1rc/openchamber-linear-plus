@@ -235,6 +235,7 @@ export type ProjectDetailResult = { project: ProjectDetail };
 export type ProjectStatusesResult = { projectStatuses: Connection<ProjectStatus> };
 export type ProjectMilestonesResult = { project: { id: string; projectMilestones: Connection<ProjectMilestoneSummary> } };
 export type IssuesResult = { issues: Page<IssueRow> };
+export type ParentSummaryResult = { issue: RelatedIssue & { children: Connection<{ id: string; state: { type: StateType } }> } };
 export type IssueDetailResult = { issue: IssueDetail };
 export type IssuesByIdentifierResult = Record<string, IssueRow | null>;
 export type IssuesByKeysResult = { issues: { nodes: IssueRow[] } };
