@@ -1,7 +1,7 @@
 // Plans and runs child builds in dependency order, each from the child's own repository and plan worktree.
 import { Chip } from '@openchamber-ext/shared-ui/preact';
 import { toast } from '@openchamber-ext/shared-ui';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   canStartLocalPlan, coordinationLabel, coordinationPreparing, coordinationRunning, coordinationSummary, mergeCoordination, planCoordination, prepareCoordinationWorktrees, refreshCoordination, runCoordination, startCoordinationPlans, type CoordinationCandidate, type CoordinationChild, type CoordinationState,
 } from '../../shared/coordinated-builds.ts';
@@ -13,21 +13,29 @@ import { getCoordination, getCoordinatorRun, type CoordinatorRun } from '../../s
 import { projectForDirectory } from '../../shared/start-session.ts';
 import { startCoordinator, syncCoordinatorPlans } from '../../shared/coordinate-session.ts';
 import type { CoordinatorMode } from '../../service/handoff.ts';
+import type { CoordinationScope, CoordinationTree } from '../../shared/coordination-tree.ts';
 import type { BuildSource } from '../../shared/handoff-rules.ts';
 import type { IssueDetail } from '../../shared/types.ts';
 import { workflowLabel } from '../../shared/workflow-fit.ts';
 import { Modal } from './modal.tsx';
 
-export const useCoordination = (identifier: string, enabled: boolean): CoordinationState | null => {
+export const useCoordination = (identifier: string, enabled: boolean, scope?: CoordinationScope): CoordinationState | null => {
   const [state, setState] = useState<CoordinationState | null>(null);
   useEffect(() => {
     if (!enabled) { setState(null); return undefined; }
+    setState(null);
     let live = true;
-    const read = () => { void getCoordination(identifier).then((value) => { if (live) setState(value); }); };
+    const read = () => {
+      void getCoordination(identifier, scope).then((value) => {
+        if (live) setState(scope && (value?.scope ?? 'direct') !== scope ? null : value);
+      });
+    };
     read();
     const timer = setInterval(read, 2_000);
     return () => { live = false; clearInterval(timer); };
-  }, [identifier, enabled]);
+  }, [identifier, enabled, scope]);
+  if (!state || state.identifier !== identifier) return null;
+  if (scope && (state.scope ?? 'direct') !== scope) return null;
   return state;
 };
 
@@ -118,6 +126,9 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
   onOpenIssue: (identifier: string) => void;
 }) => {
   const [candidates, setCandidates] = useState<CoordinationCandidate[]>([]);
+  const [scope, setScope] = useState<CoordinationScope>('direct');
+  const [tree, setTree] = useState<CoordinationTree | null>(null);
+  const generation = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -126,36 +137,42 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
   const [syncingPlans, setSyncingPlans] = useState(false);
   const [mode, setMode] = useState<CoordinatorMode>('auto');
   const [acceptBlockers, setAcceptBlockers] = useState(false);
-  const stored = useCoordination(parent.identifier, true);
+  const stored = useCoordination(parent.identifier, true, scope);
   const coordinator = useCoordinator(parent.identifier, stored?.children.flatMap((child) => child.buildSessionId ? [child.buildSessionId] : []) ?? []);
 
   const prepare = async () => {
+    const current = ++generation.current;
     setLoading(true);
     setError(null);
+    setCandidates([]);
+    setTree(null);
     try {
       // Never spin forever: a host read that stalls must return the dialog to a retry, not a stuck spinner.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Reading child plans took too long. Retry, or open the child issues directly.')), 20_000);
+        timer = setTimeout(() => reject(new Error(scope === 'subtree' ? 'Reading subtree plans took too long. Retry, or coordinate a smaller subtree.' : 'Reading child plans took too long. Retry, or open the child issues directly.')), scope === 'subtree' ? 45_000 : 20_000);
       });
-      const next = await Promise.race([planCoordination(parent, directory), timeout]).finally(() => clearTimeout(timer));
-      setCandidates(next);
+      const next = await Promise.race([planCoordination(parent, directory, scope), timeout]).finally(() => clearTimeout(timer));
+      if (current !== generation.current) return;
+      setCandidates(next.candidates);
+      setTree(next.tree);
       // The rows are ready; saving the refreshed state must not hold the dialog open.
-      void refreshCoordination(parent, next).catch(() => undefined);
+      void refreshCoordination(parent, next.candidates, scope, next.tree.complete).catch(() => undefined);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      if (current === generation.current) setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      setLoading(false);
+      if (current === generation.current) setLoading(false);
     }
   };
-  useEffect(() => { void prepare(); }, [parent.identifier, directory]);
+  useEffect(() => { void prepare(); }, [parent.identifier, directory, scope]);
 
   // The parent already knows its children: draw them at once and fill plans and repositories as they arrive.
-  const previewRows: CoordinationChild[] = parent.children.nodes
+  const previewRows: CoordinationChild[] = scope === 'subtree' ? [] : parent.children.nodes
     .filter((child) => child.state.type !== 'completed' && child.state.type !== 'canceled' && child.state.type !== 'duplicate')
     .slice(0, 12)
     .map((child) => ({ identifier: child.identifier, title: child.title, directory: '', planSessionId: '', planSessionTitle: '', postPlan: false, dependsOn: [], state: 'pending', workflow: null }));
   const rows = candidates.length ? mergeCoordination(parent, stored, candidates).children : stored?.children?.length ? stored.children : previewRows;
+  const umbrellas = tree?.nodes.filter((node) => node.umbrella) ?? [];
   const summary = coordinationSummary(stored);
   // Declared before every derived list below: reading a later const during render throws and freezes the dialog.
   const savedFor = (identifier: string) => stored?.children.find((child) => child.identifier === identifier) ?? candidates.find((candidate) => candidate.child.identifier === identifier)?.child ?? null;
@@ -284,10 +301,31 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
         <div class="sui-small sui-muted">
           Each child needs a finished plan before it can build. Preparing a worktree and planning do not change code. Closing this dialog never stops a session or build.
         </div>
+        <section class="lin-coordinate-action" aria-label="Issue scope">
+          <div class="lin-coordinate-action-title">Issue scope</div>
+          <Select key={scope} value={scope} onChange={(value) => setScope(value as CoordinationScope)} options={[
+            { id: 'direct', label: 'Direct children' },
+            { id: 'subtree', label: 'Whole subtree' },
+          ]} />
+          <div class="sui-small sui-muted">
+            {scope === 'direct'
+              ? 'Coordinates direct children, including children that have their own children.'
+              : 'Coordinates open leaf issues. Umbrella issues group the work but are not build units themselves.'}
+          </div>
+        </section>
         {error && <Banner tone="error" title="Could not read child plans" body={error} action={{ label: 'Retry', onClick: () => { void prepare(); } }} />}
         {loading && rows.length === 0 && <Spinner label="Reading child plans" />}
         {loading && rows.length > 0 && <div class="sui-small sui-muted">Checking plans and repositories...</div>}
-        {!loading && rows.length === 0 && <Banner tone="info" title="No open child issues" body="Create repository-specific child issues and plan them first." />}
+        {!loading && rows.length === 0 && <Banner tone="info" title={scope === 'subtree' ? 'No open leaf issues' : 'No open child issues'} body={scope === 'subtree' ? 'Add repository-specific leaf issues, or switch to Direct children to coordinate an umbrella itself.' : 'Create repository-specific child issues and plan them first.'} />}
+        {scope === 'subtree' && umbrellas.length > 0 && (
+          <div class="lin-coordinate-umbrellas sui-small sui-muted">
+            <span>Umbrella issues, grouped but not built:</span>
+            {umbrellas.map((node) => (
+              <button type="button" class="lin-link" key={node.identifier} onClick={() => { onClose(); onOpenIssue(node.identifier); }}>{node.identifier}</button>
+            ))}
+          </div>
+        )}
+        {(tree?.notices.length ?? 0) > 0 && <Banner tone="warning" title="Some issues were skipped" body={tree!.notices.join(' ')} />}
         {blockedPrepare.length > 0 && (
           <Banner
             tone="warning"
@@ -305,8 +343,9 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
             const worktreeName = child.worktreeDirectory?.split('/').filter(Boolean).pop() ?? null;
             return (
               <div class="lin-coordinate-row" key={child.identifier} data-tone={reading ? 'neutral' : presentation.tone}>
-                <div class="lin-coordinate-main">
+                <div class="lin-coordinate-main" style={child.depth && child.depth > 1 ? { paddingLeft: `${Math.min(child.depth - 1, 4) * 14}px` } : undefined}>
                   <button type="button" class="lin-link" onClick={() => { onClose(); onOpenIssue(child.identifier); }}>{child.identifier}: {child.title}</button>
+                  {child.path && child.path.length > 0 && <div class="sui-small sui-muted">Under {child.path.join(' › ')}</div>}
                   <div class="sui-small sui-muted">
                     {reading ? 'Reading repository scope...' : child.repository ?? 'No target repository detected'}
                     {!reading && (child.projectName ? ` · Project: ${child.projectName}` : ' · Project missing')}

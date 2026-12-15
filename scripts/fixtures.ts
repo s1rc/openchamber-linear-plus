@@ -310,6 +310,9 @@ const refused = { status: 200, body: JSON.stringify({ errors: [{ message: 'Inval
 const update = (id: string, input: Record<string, unknown>) => key(Q.ISSUE_UPDATE, { id, input });
 const [eng11, , eng13, , eng15] = engIssues;
 workspace[update('i-eng-11', { stateId: 't-eng-review' })] = updated({ ...eng11, state: engStates['In Review'] });
+workspace[update('i-eng-12', { stateId: 't-eng-review' })] = updated({ ...engIssues[1]!, state: engStates['In Review'] });
+workspace[update('i-eng-11', { cycleId: 'c-43' })] = updated({ ...eng11, cycle: { id: 'c-43', number: 43, name: null } });
+workspace[update('i-eng-11', { teamId: 't-mob', stateId: 't-mob-todo' })] = updated({ ...eng11, identifier: 'MOB-50', team: { id: 't-mob', key: 'MOB' }, state: mobStates.Todo, cycle: null });
 workspace[update('i-eng-11', { projectMilestoneId: 'm2' })] = updated({ ...eng11, projectMilestone: { id: 'm2', name: 'Idempotent payments' } });
 workspace[update('i-eng-11', { title: 'Checkout times out on large carts' })] = updated({ ...eng11, title: 'Checkout times out on large carts' });
 workspace[update('i-eng-11', { addedReleaseIds: ['r1'] })] = updated(eng11);
@@ -337,6 +340,7 @@ workspace[key(Q.PROJECT_CREATE, { input: { name: eng11.title, teamIds: ['t-eng']
 // A connection that can only read: the change shows, then rolls back with a toast.
 workspace[update('i-eng-11', { priority: 2 })] = refused;
 workspace[update('i-eng-13', { stateId: 't-eng-progress' })] = updated({ ...eng13, state: engStates['In Progress'] });
+workspace[update('i-mob-5', { stateId: 't-mob-todo' })] = updated({ ...mobIssue, state: mobStates.Todo });
 workspace[update('i-eng-13', { teamId: 't-mob', stateId: 't-mob-qa' })] = updated({ ...eng13, id: 'i-eng-13', identifier: 'MOB-6', team: { id: 't-mob', key: 'MOB' }, state: mobStates['In QA'], cycle: null });
 workspace[update('i-eng-15', { stateId: 't-eng-backlog' })] = updated({ ...eng15, state: engStates['Backlog'] });
 workspace[update('i-eng-15', { stateId: 't-eng-progress' })] = updated({ ...eng15, state: engStates['In Progress'] });

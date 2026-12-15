@@ -879,6 +879,29 @@ describe('coordinator', () => {
     expect(prompt).toContain('You coordinate the child work of Linear issue INF-1');
   });
 
+  test('accepts the same 12 leaf issues that manual coordination can select', async () => {
+    const ctx = setup();
+    const children = Array.from({ length: 12 }, (_, index) => ({ ...child, identifier: `ENG-${index + 1}` }));
+    const { body } = await ctx.call('POST', '/coordinate', { parent, mode: 'plan', children });
+    expect(body).toMatchObject({ ok: true });
+    const prompt = String(ctx.calls.started[0]!.prompt);
+    expect(prompt).toContain('### ENG-1');
+    expect(prompt).toContain('### ENG-12');
+  });
+
+  test('keeps the 12th leaf when auto mode prepends the parent step', async () => {
+    const ctx = setup();
+    const children = [
+      { ...child, identifier: 'INF-1', directory: REPO, self: true },
+      ...Array.from({ length: 12 }, (_, index) => ({ ...child, identifier: `ENG-${index + 1}` })),
+    ];
+    const { body } = await ctx.call('POST', '/coordinate', { parent, mode: 'auto', children });
+    expect(body).toMatchObject({ ok: true });
+    const prompt = String(ctx.calls.started[0]!.prompt);
+    expect(prompt).toContain('### INF-1 (the parent issue itself)');
+    expect(prompt).toContain('### ENG-12');
+  });
+
   test('hands a prepared worktree session to the coordinator instead of a second plan session', async () => {
     const ctx = setup();
     await ctx.call('POST', '/coordinate', { parent, mode: 'auto', children: [{ ...child, pendingPlanSessionId: 'ses_prepared' }] });

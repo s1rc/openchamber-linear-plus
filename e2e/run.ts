@@ -325,6 +325,24 @@ const tests: Test[] = [
     },
   },
   {
+    name: 'subtree-mode',
+    run: async (browser) => {
+      const ctx = await open(browser, { page: 'panel/index.html', surface: 'page', files: FILES, projects: PROJECTS });
+      await navItem(ctx, 'Issues').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
+      await ctx.frame.locator('.lin-pane').getByRole('button', { name: 'Coordinate Builds', exact: true }).click();
+      const modal = ctx.frame.locator('.lin-modal');
+      await modal.waitFor();
+      const scope = modal.locator('section[aria-label="Issue scope"]');
+      await scope.locator('.oc-sdk-trigger').click();
+      await ctx.frame.locator('[role="option"]', { hasText: 'Whole subtree' }).click();
+      await until(async () => (await modal.innerText()).includes('Coordinates open leaf issues.'), 'Whole subtree explains leaf-only coordination');
+      await until(async () => (await modal.locator('.lin-coordinate-row').innerText()).includes('ENG-12'), 'the open leaf is loaded in subtree mode');
+      expect((await scope.locator('.oc-sdk-trigger').innerText()).includes('Whole subtree'), 'the scope switch shows Whole subtree');
+      await ctx.page.context().close();
+    },
+  },
+  {
     name: 'issue-rail',
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'panel' }, 360, 800);
@@ -617,6 +635,154 @@ const tests: Test[] = [
       await ctx.frame.locator('.sui-section-title', { hasText: 'New issues' }).waitFor();
       await button.click();
       await until(async () => (await ctx.frame.locator('.sui-section-title', { hasText: 'New issues' }).count()) === 0, 'a second click goes back to the view');
+      await ctx.page.context().close();
+    },
+  },
+  {
+    name: 'bulk-actions',
+    run: async (browser) => {
+      const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
+      await navItem(ctx, 'Issues').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().waitFor();
+      await ctx.page.keyboard.press('Meta+k');
+      expect(await ctx.frame.locator('.lin-command').count() === 0, 'Cmd+K does nothing without a selection');
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-12' }).first().click();
+      await ctx.page.keyboard.press('Meta+k');
+      const palette = ctx.frame.locator('.lin-command');
+      await palette.waitFor();
+      expect((await palette.locator('.lin-command-count').innerText()) === '2 issues', 'the palette names the selection size');
+      const labels = await palette.locator('.lin-menu-label').allInnerTexts();
+      expect(['Assign to...', 'Un-assign from me', 'Change status...', 'Change priority...', 'Move to project...', 'Move to milestone...', 'Change or add labels...', 'Change estimate...', 'Change due date...', 'Move to cycle...'].every((label) => labels.includes(label)), 'the palette offers every bulk property action');
+      await palette.locator('.lin-command-search').fill('status');
+      expect(await palette.locator('[data-command-item]').count() === 1, 'the command field filters actions');
+      await palette.locator('.lin-command-search').fill('');
+      await ctx.page.keyboard.press('Meta+s');
+      await until(async () => (await palette.locator('[data-command-item="status:t-eng-review"]').count()) === 1, 'Cmd+S opens Status from the root palette');
+      await palette.locator('.lin-command-search').fill('review');
+      const review = palette.locator('[data-command-item="status:t-eng-review"]');
+      await review.waitFor();
+      expect(await palette.locator('.lin-command-foot').count() === 0, 'a single-team submenu has no Back or Apply footer');
+      const rowBox = await review.boundingBox();
+      const listBox = await palette.locator('.lin-command-scroll').boundingBox();
+      const keyBox = await review.locator('kbd').boundingBox();
+      expect(Boolean(rowBox && listBox && keyBox), 'the status row and shortcut have layout boxes');
+      if (rowBox && listBox && keyBox) {
+        expect(rowBox.width >= listBox.width - 20, `the command row fills the palette width (row ${rowBox.width}, list ${listBox.width})`);
+        expect(keyBox.x + keyBox.width >= rowBox.x + rowBox.width - 40, 'the shortcut sits at the far right');
+      }
+      const before = calls.length;
+      await review.click();
+      await until(async () => {
+        const writes = calls.slice(before).filter((call) => call.key.includes('mutation IssueUpdate') && call.key.includes('"stateId":"t-eng-review"') && call.hit);
+        return writes.some((call) => call.key.includes('"id":"i-eng-11"')) && writes.some((call) => call.key.includes('"id":"i-eng-12"'));
+      }, 'one status choice updates both selected issues');
+      await until(async () => (await palette.count()) === 0 && (await ctx.frame.locator('.lin-bulk-bar').count()) === 0, 'a completed bulk action closes the palette and clears the selection');
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+      await ctx.frame.getByRole('checkbox', { name: 'Select MOB-5' }).first().click();
+      await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: '⌘ Actions' }).click();
+      await palette.locator('[data-command-item="status"]').click();
+      const apply = palette.getByRole('button', { name: 'Apply to 2 issues' });
+      expect(await apply.isDisabled(), 'a mixed-team action waits for one choice per team');
+      await palette.locator('[data-command-key="t-eng:status:t-eng-review"]').click();
+      expect(await apply.isDisabled(), 'one team choice is not enough');
+      await palette.locator('[data-command-key="t-mob:status:t-mob-todo"]').click();
+      await until(() => apply.isEnabled(), 'Apply enables after both teams have a status');
+      const beforeTeams = calls.length;
+      await ctx.page.keyboard.press('Meta+Enter');
+      await until(async () => {
+        const writes = calls.slice(beforeTeams).filter((call) => call.key.includes('mutation IssueUpdate') && call.hit);
+        return writes.some((call) => call.key.includes('"id":"i-eng-11"') && call.key.includes('"stateId":"t-eng-review"'))
+          && writes.some((call) => call.key.includes('"id":"i-mob-5"') && call.key.includes('"stateId":"t-mob-todo"'));
+      }, 'Apply writes each team its own status');
+      await until(async () => (await palette.count()) === 0 && (await ctx.frame.locator('.lin-bulk-bar').count()) === 0, 'Cmd+Enter finishes the staged action');
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+      await ctx.frame.getByRole('checkbox', { name: 'Select MOB-5' }).first().click();
+      await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: '⌘ Actions' }).click();
+      await palette.locator('[data-command-item="cycle"]').click();
+      const cycle = palette.locator('[data-command-key="t-eng:cycle:c-43"]');
+      await cycle.waitFor();
+      expect(await palette.locator('.lin-command-group').count() === 1, 'a cycle action omits teams with cycles disabled');
+      expect((await palette.locator('.lin-command-note').innerText()).includes('without cycles'), 'the skipped team is explained');
+      expect(await palette.getByRole('button', { name: /Apply to/ }).count() === 0, 'one eligible team applies immediately');
+      const beforeCycle = calls.length;
+      await cycle.click();
+      await until(async () => calls.slice(beforeCycle).some((call) => call.hit && call.key.includes('"id":"i-eng-11"') && call.key.includes('"cycleId":"c-43"')), 'the eligible issue changes cycle');
+      await ctx.page.context().close();
+    },
+  },
+  {
+    name: 'bulk-shortcuts',
+    run: async (browser) => {
+      for (const [shortcut, choice, label] of [
+        ['Meta+a', 'assignee:none', 'Cmd+A opens Assign to'],
+        ['Meta+s', 'status:t-eng-review', 'Cmd+S opens Change status'],
+      ] as const) {
+        const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
+        await navItem(ctx, 'Issues').click();
+        await ctx.frame.locator('[data-issue="ENG-11"]').first().waitFor();
+        await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+        await ctx.frame.getByRole('checkbox', { name: 'Select ENG-12' }).first().click();
+        await ctx.page.keyboard.press(shortcut);
+        await until(async () => (await ctx.frame.locator(`[data-command-item="${choice}"]`).count()) === 1, `${label} directly from the selection`);
+        expect((await ctx.frame.locator('.lin-command-search').inputValue()) === '', `${label} without changing search text`);
+        await ctx.page.context().close();
+      }
+    },
+  },
+  {
+    name: 'bulk-extras',
+    run: async (browser) => {
+      const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
+      await navItem(ctx, 'Issues').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().waitFor();
+      const palette = ctx.frame.locator('.lin-command');
+      const openFor = async (id: string) => {
+        await ctx.frame.getByRole('checkbox', { name: `Select ${id}` }).first().click();
+        await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: '⌘ Actions' }).click();
+        await palette.waitFor();
+      };
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-12' }).first().click();
+      await ctx.page.keyboard.press('Meta+k');
+      await palette.locator('[data-command-item="copy-ids"]').click();
+      await until(async () => (await ctx.log()).some((message) => message.type === 'clipboard-write' && JSON.stringify(message.payload).includes('ENG-11\\nENG-12')), 'Copy issue IDs copies one ID per line');
+      await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: 'Clear' }).click();
+
+      await openFor('ENG-11');
+      await palette.locator('[data-command-item="release"]').click();
+      await palette.locator('[data-command-item="release:r1"]').click();
+      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation IssueUpdate') && call.key.includes('"addedReleaseIds":["r1"]')), 'Add to release links the selected issue');
+      await palette.getByRole('button', { name: 'Done' }).click();
+
+      await openFor('ENG-11');
+      await palette.locator('[data-command-item="favorite"]').click();
+      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation FavoriteCreate') && call.key.includes('i-eng-11')), 'Favorite issues saves without toggling an existing favorite off');
+
+      await openFor('ENG-11');
+      await palette.locator('[data-command-item="reminder"]').click();
+      await palette.locator('[data-command-item="reminder:hour"]').click();
+      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation IssueReminder') && call.key.includes('2026-11-09T13:00:00.000Z')), 'the reminder preset applies to the selection');
+
+      await openFor('ENG-11');
+      await palette.locator('[data-command-item="customer"]').click();
+      await palette.locator('.lin-command-form .oc-sdk-trigger').click();
+      await ctx.frame.locator('[role="option"]', { hasText: 'Acme' }).click();
+      await palette.locator('.lin-command-form textarea').fill('Please speed up large carts');
+      await palette.getByRole('button', { name: 'Add Request' }).click();
+      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation CustomerNeedCreate') && call.key.includes('customer-acme')), 'the shared customer request is added to the selection');
+
+      await openFor('ENG-11');
+      await palette.locator('[data-command-item="team"]').click();
+      await palette.locator('[data-command-item="team:t-mob"]').click();
+      await palette.getByRole('button', { name: 'Move to Mobile' }).click();
+      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation IssueUpdate') && call.key.includes('"teamId":"t-mob"') && call.key.includes('"stateId":"t-mob-todo"')), 'team move uses the destination default status');
+
+      await openFor('ENG-14');
+      await palette.locator('[data-command-item="delete"]').click();
+      expect((await palette.locator('.lin-command-confirm').innerText()).includes('Delete 1 issue?'), 'Delete asks for confirmation first');
+      await palette.getByRole('button', { name: 'Delete Issues' }).click();
+      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation IssueDelete') && call.key.includes('i-eng-14')), 'confirmed bulk delete moves the issue to trash');
       await ctx.page.context().close();
     },
   },

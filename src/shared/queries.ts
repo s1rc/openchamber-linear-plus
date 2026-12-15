@@ -181,7 +181,7 @@ export const ISSUE_DETAIL = `
       description
       creator { ${USER} }
       team { id key name issueEstimationType issueEstimationAllowZero issueEstimationExtended states(first: 100) { nodes { ${STATE} } } }
-      children(first: 50) { nodes { ${ISSUE_ROW} } }
+      children(first: 50) { nodes { ${ISSUE_ROW} } pageInfo { hasNextPage endCursor } }
       comments(first: 100) { nodes { id body createdAt editedAt url user { ${USER} } parent { id } } }
       links: attachments(first: 50) { nodes { id title subtitle url sourceType metadata createdAt } }
       documents(first: 50) { nodes { id title url updatedAt } }

@@ -215,6 +215,13 @@ export const deleteIssueRelation = async (issue: Pick<IssueRow, 'identifier'>, o
   refreshRelations(issue, other);
 };
 
+/** Adds an issue to the caller's favorites, leaving an existing favorite alone. */
+export const favoriteIssue = async (issue: Pick<IssueRow, 'id'>): Promise<void> => {
+  const current = await gql<IssueFavoriteResult>(ISSUE_FAVORITE, { id: issue.id });
+  if (current.issue.favorite) return;
+  requireSuccess(await gql<SuccessResult>(FAVORITE_CREATE, { input: { issueId: issue.id } }), 'Linear did not favorite the issue.');
+};
+
 /** Returns true when the issue is now favorited, false when an existing favorite was removed. */
 export const toggleFavorite = async (issue: Pick<IssueRow, 'id'>): Promise<boolean> => {
   const current = await gql<IssueFavoriteResult>(ISSUE_FAVORITE, { id: issue.id });

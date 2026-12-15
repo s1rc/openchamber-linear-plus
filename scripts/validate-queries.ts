@@ -66,7 +66,7 @@ const SAMPLES: Record<string, Record<string, unknown>[]> = {
     { filter: { and: [{ or: [{ state: { type: { nin: ['completed', 'canceled', 'duplicate'] } } }, { completedAt: { gt: '-P2W' } }, { canceledAt: { gt: '-P2W' } }] }, { or: [{ team: { id: { in: ['t1'] } } }, { project: { id: { in: ['p1'] } } }] }] }, after: null },
   ],
   ISSUE_UPDATE: [
-    { id: 'i1', input: { stateId: 's1', assigneeId: null, priority: 2, labelIds: ['l1'], estimate: 3, dueDate: '2026-11-20', addedReleaseIds: ['r1'], slaType: 'onlyBusinessDays' } },
+    { id: 'i1', input: { stateId: 's1', assigneeId: null, priority: 2, labelIds: ['l1'], estimate: 3, dueDate: '2026-11-20', addedReleaseIds: ['r1'], subscriberIds: [], slaType: 'onlyBusinessDays' } },
     { id: 'i1', input: { title: 'T', description: 'D', projectId: null, projectMilestoneId: 'm1', cycleId: 'c1', teamId: 't2' } },
     { id: 'i1', input: { projectMilestoneId: null, slaType: null } },
   ],

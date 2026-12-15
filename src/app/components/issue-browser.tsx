@@ -30,7 +30,7 @@ import {
   issueOwnerKey, openIssueFor, PlaceKey, saveFilters, saveOptions, saveTab, saveUserDefaults, savedFiltersFor, savedOptionsFor, tabFor, userDefaults, WorktreeKey,
 } from '../view-state.ts';
 import { Board } from './board.tsx';
-import { BulkActionDialog } from './bulk-action-dialog.tsx';
+import { BulkActionDialog, type PropertyAction as BulkPropertyAction } from './bulk-action-dialog.tsx';
 import { GroupIcon } from './group-icon.tsx';
 import { usePaneIssue } from '../issue-pane.tsx';
 import { IssueRow } from './issue-row.tsx';
@@ -39,6 +39,8 @@ import { ViewsBar } from './views-bar.tsx';
 
 const typing = (target: EventTarget | null) =>
   target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+const enteringText = (target: EventTarget | null) =>
+  typing(target) && !(target instanceof HTMLInputElement && ['checkbox', 'radio', 'button', 'range'].includes(target.type));
 
 type Props = {
   ctx: HostReadyContext;
@@ -100,6 +102,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
   const setMode = (nextMode: Mode) => {
     setSelectedIds(new Set());
     setBulkOpen(false);
+    setBulkAction(null);
     const saved = savedOptionsFor(placeKey, listKey);
     const next = resolveOptions(nextMode, userDefaults(nextMode), saved?.[nextMode]);
     setShape({ mode: nextMode, options: next });
@@ -150,6 +153,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
   const [cursorId, setCursorId] = useState<string | null>(() => openIssueFor(placeKey, issueOwnerKey(worktree, listKey)));
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkAction, setBulkAction] = useState<BulkPropertyAction | null>(null);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!openId && cursorId) root.current?.querySelector(`[data-issue="${cursorId}"]`)?.scrollIntoView({ block: 'center' });
@@ -190,6 +194,17 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     () => [...loaded, ...[...extraChildren.values()].flat()].filter((issue) => selectedIds.has(issue.id)),
     [loaded, extraChildren, selectedIds],
   );
+  useEffect(() => {
+    if (bulkOpen && selectedIssues.length === 0) setBulkOpen(false);
+  }, [bulkOpen, selectedIssues.length]);
+  const openBulk = (property: BulkPropertyAction | null = null) => {
+    setBulkAction(property);
+    setBulkOpen(true);
+  };
+  const closeBulk = () => {
+    setBulkOpen(false);
+    setBulkAction(null);
+  };
   const toggleCheck = (issue: Issue, checked: boolean) => setSelectedIds((current) => {
     const next = new Set(current);
     if (checked) next.add(issue.id); else next.delete(issue.id);
@@ -250,9 +265,26 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
   const findIssue = (identifier: string): Issue | undefined =>
     loaded.find((i) => i.identifier === identifier) ?? [...extraChildren.values()].flat().find((i) => i.identifier === identifier);
 
-  // Keyboard: j and k move, Enter opens, Escape closes, / searches, as in Linear.
+  // Keyboard: j and k move, Enter opens, Escape closes, / searches. With a selection, Cmd+K opens its
+  // command palette and Cmd plus a property key goes straight to that submenu, as the palette labels show.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      const command = (event.metaKey || event.ctrlKey) && !event.altKey;
+      if (command && selectedIssues.length > 0 && !enteringText(event.target) && !creating && !moving && !deleting && !prompt && !relation && !menu
+        && !document.querySelector('.lin-modal, .lin-command, .lin-menu, .oc-sdk-popup')) {
+        const key = event.code.startsWith('Key') ? event.code.slice(3) : event.key;
+        if (!event.shiftKey && key.toLowerCase() === 'k') {
+          event.preventDefault();
+          openBulk();
+          return;
+        }
+        const property = Object.entries(PROPERTY_SHORTCUTS).find(([, shortcut]) => isShortcut(shortcut, key, event.shiftKey))?.[0];
+        if (property) {
+          event.preventDefault();
+          openBulk(property as BulkPropertyAction);
+          return;
+        }
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === 'Escape') {
         if (selectedIds.size) clearSelection();
@@ -310,7 +342,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [visible, cursorId, openId, optionsOpen, creating, moving, deleting, prompt, relation, selectedIds]);
+  }, [visible, cursorId, openId, optionsOpen, creating, moving, deleting, prompt, relation, selectedIds, selectedIssues, menu]);
 
   const wide = ctx.surface === 'page';
   const activeFilters = [assignee !== 'any', priority !== 'any', label !== 'any', status !== 'any', states === 'open' && !customActive && showClosed, Boolean(inMilestone)].filter(Boolean).length;
@@ -402,7 +434,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
         />
       )}
       {bulkOpen && selectedIssues.length > 0 && (
-        <BulkActionDialog issues={selectedIssues} onClose={() => setBulkOpen(false)} onDone={clearSelection} />
+        <BulkActionDialog issues={selectedIssues} viewerId={viewerId} initialAction={bulkAction} onClose={closeBulk} onDone={clearSelection} />
       )}
       {creating && (
         <CreateIssueDialog
@@ -587,7 +619,7 @@ export const IssueBrowser = ({ ctx, listKey, scope: baseScope, subTeamScope = nu
         {selectedIssues.length > 0 && (
           <div class="lin-bulk-bar" role="region" aria-label="Bulk actions">
             <span class="sui-small">{selectedIssues.length} selected</span>
-            <Button label="Actions" size="sm" onClick={() => setBulkOpen(true)} />
+            <Button label="⌘ Actions" size="sm" onClick={() => openBulk()} />
             <Button label="Clear" variant="ghost" size="sm" onClick={clearSelection} />
           </div>
         )}

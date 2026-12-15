@@ -82,6 +82,47 @@ describe('coordinated builds', () => {
     expect(merged.children[1]).toMatchObject({ state: 'done', buildSessionId: 'ses_done' });
   });
 
+  test('does not mix a saved direct-child run into a subtree run', () => {
+    const previous: CoordinationState = {
+      identifier: 'INF-1', createdAt: 1, updatedAt: 1, validation: 'pending', scope: 'direct',
+      children: [{ ...candidate('INF-2').child, state: 'done', buildSessionId: 'ses_direct' }],
+    };
+    const leaf = candidate('INF-2');
+    leaf.child.scope = 'subtree';
+    leaf.child.path = ['INF-9'];
+    leaf.child.depth = 2;
+    const merged = mergeCoordination({ identifier: 'INF-1' } as IssueDetail, previous, [leaf]);
+    expect(merged.scope).toBe('subtree');
+    expect(merged.children[0]).toMatchObject({ state: 'pending', path: ['INF-9'], depth: 2 });
+    expect(merged.children[0]?.buildSessionId).toBeUndefined();
+  });
+
+  test('partial discovery preserves saved builds that could not be read', () => {
+    const previous: CoordinationState = {
+      identifier: 'INF-1', createdAt: 1, updatedAt: 1, validation: 'pending', scope: 'direct',
+      children: [
+        { ...candidate('INF-2').child, state: 'done' },
+        { ...candidate('INF-3').child, state: 'running', buildSessionId: 'ses_running' },
+      ],
+    };
+    const partial = candidate('INF-4');
+    partial.discoveryComplete = false;
+    const merged = mergeCoordination({ identifier: 'INF-1' } as IssueDetail, previous, [partial]);
+    expect(merged.children.map((child) => child.identifier)).toEqual(['INF-4', 'INF-2', 'INF-3']);
+    expect(merged.children[2]?.buildSessionId).toBe('ses_running');
+  });
+
+  test('orders leaves across different umbrella branches by their formal dependencies', () => {
+    const result = orderCoordination([
+      { identifier: 'INF-4640', dependsOn: ['INF-4638'] },
+      { identifier: 'INF-4639', dependsOn: [] },
+      { identifier: 'INF-4638', dependsOn: ['INF-4637'] },
+      { identifier: 'INF-4637', dependsOn: [] },
+    ]);
+    expect(result.ordered.map((item) => item.identifier)).toEqual(['INF-4637', 'INF-4638', 'INF-4640', 'INF-4639']);
+    expect(result.cycles.size).toBe(0);
+  });
+
   test('names the child builds that are working, waiting or failed', () => {
     const state = (children: CoordinationState['children']): CoordinationState => ({ identifier: 'INF-1', createdAt: 0, updatedAt: 0, validation: 'pending', children });
     const child = (identifier: string, name: CoordinationState['children'][number]['state']) => ({ ...candidate(identifier).child, state: name });
@@ -186,6 +227,32 @@ describe('coordinated builds', () => {
     expect(prepared).toEqual([['INF-2', { directory: '/wt/inf-2', sessionId: 'ses_empty' }]]);
   });
 
+  test('subtree preparation does not reuse a saved direct-child build session', async () => {
+    const child = candidate('INF-2');
+    child.issue.branchName = 'inf-2-leaf';
+    child.issue.url = 'https://linear.app/acme/issue/INF-2';
+    child.issue.id = 'i2';
+    child.child.scope = 'subtree';
+    child.child.projectId = 'p-api';
+    child.child.state = 'blocked';
+    const previous: CoordinationState = {
+      identifier: 'INF-1', createdAt: 1, updatedAt: 1, validation: 'pending', scope: 'direct',
+      children: [{ ...child.child, scope: 'direct', state: 'done', buildSessionId: 'ses_direct' }],
+    };
+    let starts = 0;
+    let stored: CoordinationState | null = previous;
+    const result = await prepareCoordinationWorktrees({ identifier: 'INF-1' } as IssueDetail, [child], {
+      listWorktrees: async () => [],
+      startSession: async () => { starts += 1; return { sessionId: 'ses_new', directory: '/wt/leaf', worktree: { directory: '/wt/leaf' } }; },
+      getState: async () => stored,
+      setState: async (_id, state) => { stored = structuredClone(state); return true; },
+    });
+    expect(starts).toBe(1);
+    expect(result.scope).toBe('subtree');
+    expect(result.children[0]?.worktreeDirectory).toBe('/wt/leaf');
+    expect(result.children[0]?.buildSessionId).toBeUndefined();
+  });
+
   test('starts a local plan in the prepared worktree without opening it or starting a build', async () => {
     const child = candidate('INF-2');
     child.child.state = 'blocked';
@@ -239,6 +306,25 @@ describe('coordinated builds', () => {
       setState: async () => true,
     });
     expect(starts).toBe(0);
+  });
+
+  test('keeps subtree build transitions in subtree storage', async () => {
+    const leaf = candidate('INF-2');
+    leaf.child.scope = 'subtree';
+    const stored: Record<string, unknown> = {};
+    const deps = fakeDeps([], {}, stored);
+    const scopes: (string | undefined)[] = [];
+    const readState = deps.getState;
+    deps.getState = async (identifier, scope) => { scopes.push(scope); return readState(identifier, scope); };
+    let polls = 0;
+    deps.readBuildTree = async () => {
+      polls += 1;
+      return polls === 1 ? tree(session('ses_INF-2', null, 'waiting-question')) : finished('ses_INF-2');
+    };
+    const result = await runCoordination({ identifier: 'INF-1' } as IssueDetail, [leaf], deps);
+    expect(result.children[0]?.state).toBe('done');
+    expect(scopes.length).toBeGreaterThan(0);
+    expect(scopes.every((scope) => scope === 'subtree')).toBe(true);
   });
 
   test('runs each child in its own plan directory and waits before starting dependents', async () => {

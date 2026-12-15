@@ -13,7 +13,7 @@ mock.module('../src/shared/linear.ts', () => ({
   gql: async (query: string, variables: unknown) => { sent.push({ query, variables }); return answer(); },
 }));
 const {
-  addCustomerRequest, addIssueDocument, addIssueLink, convertIssueToProject, createIssueRelation, deleteIssueRelation, markRead, patchIssue, remindIssue, toggleFavorite, updateIssue, updateIssueDocument, updateIssueRelation, writeErrorText,
+  addCustomerRequest, addIssueDocument, addIssueLink, convertIssueToProject, createIssueRelation, deleteIssueRelation, favoriteIssue, markRead, patchIssue, remindIssue, toggleFavorite, updateIssue, updateIssueDocument, updateIssueRelation, writeErrorText,
 } = await import('../src/shared/writes.ts');
 const { LinearError } = await import('../src/shared/linear.ts');
 
@@ -121,6 +121,13 @@ describe('issue action writes', () => {
       : { favoriteDelete: { success: true } };
     await expect(toggleFavorite({ id: 'i1' })).resolves.toBe(false);
     expect(sent[3]!.variables).toEqual({ id: 'f1' });
+  });
+
+  test('bulk favorite leaves an existing favorite alone', async () => {
+    answer = async () => ({ issue: { id: 'i1', favorite: { id: 'f1' } } });
+    await favoriteIssue({ id: 'i1' });
+    expect(sent.length).toBe(1);
+    expect(sent[0]!.query).toContain('query IssueFavorite');
   });
 
   test('reminders use a timestamp and project conversion uses Linear\'s native hook', async () => {

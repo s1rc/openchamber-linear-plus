@@ -78,6 +78,29 @@ body { font-family: var(--oc-font, system-ui, sans-serif); font-size: 13px; }
 .lin-select-all { display: inline-flex; align-items: center; gap: 5px; color: var(--oc-muted); font-size: 0.8rem; cursor: pointer; }
 .lin-select-all input { width: 14px; height: 14px; margin: 0; }
 .lin-bulk-bar { position: sticky; z-index: 20; bottom: 12px; display: flex; align-items: center; gap: 10px; width: max-content; max-width: 100%; margin: 8px auto 0; padding: 8px 12px; border: 1px solid var(--oc-border); border-radius: 999px; background: var(--oc-elevated); color: var(--oc-elevated-fg, var(--oc-fg)); box-shadow: 0 8px 28px rgb(0 0 0 / 35%); }
+/* The selected-issue command palette shares the menu's icons, rows and property choices. */
+.lin-command-backdrop { padding-top: 6vh; }
+.lin-command { box-sizing: border-box; display: flex; flex-direction: column; width: min(620px, 100%); max-height: 78vh; overflow: hidden; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 10px); background: var(--oc-elevated); color: var(--oc-elevated-fg, var(--oc-fg)); box-shadow: 0 18px 48px color-mix(in srgb, var(--oc-bg) 70%, transparent); }
+.lin-command-head { display: flex; padding: 10px 10px 0; }
+.lin-command-count { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border-radius: 999px; background: var(--oc-muted-surface); color: var(--oc-muted); font-size: 0.82rem; }
+.lin-command-search { all: unset; box-sizing: border-box; flex: none; width: 100%; padding: 16px 14px; color: inherit; font: inherit; font-size: 1rem; }
+.lin-command-search::placeholder { color: var(--oc-muted); }
+.lin-command-search:focus-visible { outline: none; }
+.lin-command-scroll { min-height: 80px; max-height: 52vh; overflow-y: auto; padding: 4px 8px 8px; }
+.lin-command .lin-command-row { width: 100%; min-height: 40px; padding: 6px 10px; font-size: 0.94rem; text-align: left; }
+.lin-command .lin-command-row .lin-menu-check { color: inherit; }
+.lin-command .lin-command-row[data-active="true"] { background: var(--oc-selection); color: var(--oc-selection-fg); }
+.lin-command .lin-command-row[data-active="true"] .lin-menu-icon, .lin-command .lin-command-row[data-active="true"] .lin-menu-key, .lin-command .lin-command-row[data-active="true"] .lin-menu-check { color: inherit; }
+.lin-command .lin-command-row:disabled { cursor: wait; opacity: 0.65; }
+.lin-command-key { box-sizing: border-box; min-width: 22px; padding: 2px 5px; border: 1px solid var(--oc-border); border-radius: 4px; text-align: center; }
+.lin-command-group + .lin-command-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--oc-border); }
+.lin-command-group-title { padding: 5px 10px; color: var(--oc-muted); font-size: 0.78rem; font-weight: 600; }
+.lin-command-empty, .lin-command-note { padding: 12px 10px; color: var(--oc-muted); font-size: 0.84rem; }
+.lin-command-form { padding: 4px 8px 8px; }
+.lin-command-dialog-title { padding: 16px 14px 4px; font-size: 1rem; font-weight: 600; }
+.lin-command-confirm { display: flex; flex-direction: column; gap: 8px; padding: 16px 10px; }
+.lin-command-error { padding: 8px; }
+.lin-command-foot { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--oc-border); }
 .lin-issue-title { flex: 1 1 160px; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lin-issue-meta { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
 .lin-meta { display: inline-flex; align-items: center; gap: 4px; flex: none; min-width: 0; }
@@ -230,6 +253,7 @@ body { font-family: var(--oc-font, system-ui, sans-serif); font-size: 13px; }
 .lin-coordinate-main { display: flex; flex: 1 1 auto; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
 .lin-coordinate-main > .lin-link { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .lin-coordinate-main > .sui-small { max-width: 100%; overflow-wrap: anywhere; }
+.lin-coordinate-umbrellas { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 4px 2px; }
 .lin-collapsible { margin: 8px 0; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 8px); background: var(--oc-elevated); }
 .lin-collapsible > summary { padding: 8px 10px; cursor: pointer; color: var(--oc-muted); font-size: 0.85rem; font-weight: 600; user-select: none; }
 .lin-collapsible > summary:hover { color: var(--oc-fg); }

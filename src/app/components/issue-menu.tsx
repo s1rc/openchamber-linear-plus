@@ -46,7 +46,7 @@ const GLYPHS: Record<GlyphName, () => preact.JSX.Element> = {
   rename: () => <svg {...svg}><path d="m3 10-.5 3.5L6 13l7.5-7.5-3-3zM9.5 3.5l3 3" /></svg>,
 };
 
-const Icon = ({ icon }: { icon: MenuIcon | undefined }) => {
+export const MenuItemIcon = ({ icon }: { icon: MenuIcon | undefined }) => {
   if (!icon) return <span class="lin-menu-icon" />;
   const inner = icon.kind === 'state' ? <StatusGlyph type={icon.state.type} color={icon.state.color} teamId={icon.teamId} stateId={icon.state.id} />
     : icon.kind === 'priority' ? <PriorityGlyph priority={icon.priority} />
@@ -278,7 +278,7 @@ export const IssueMenu = ({ issue, x, y, propertiesOnly = false, initialOpen, on
         }}
         onClick={(event) => (sub ? run(item) : choose(item, event.currentTarget as HTMLElement))}
       >
-        <Icon icon={item.icon} />
+        <MenuItemIcon icon={item.icon} />
         <span class="lin-menu-label">{item.label}</span>
         {item.checked && <span class="lin-menu-check" aria-hidden="true">✓</span>}
         {item.shortcut && <kbd class="lin-menu-key">{item.shortcut}</kbd>}

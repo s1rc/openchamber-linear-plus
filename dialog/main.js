@@ -366,7 +366,7 @@ ${dp}`});var pp="oc-sdk-ui-style",Yt=(e)=>{while(e.firstChild)e.removeChild(e.fi
   attachments(first: 4) { nodes { id url title sourceType metadata } }
   outRelations: relations(first: 5) { nodes { id type relatedIssue { id identifier title url state { id name type color position } } } }
   inRelations: inverseRelations(first: 5) { nodes { id type issue { id identifier title url state { id name type color position } } } }
- } }
+ } pageInfo { hasNextPage endCursor } }
       comments(first: 100) { nodes { id body createdAt editedAt url user { id name displayName avatarUrl avatarBackgroundColor } parent { id } } }
       links: attachments(first: 50) { nodes { id title subtitle url sourceType metadata createdAt } }
       documents(first: 50) { nodes { id title url updatedAt } }
@@ -773,7 +773,7 @@ ${dp}`});var pp="oc-sdk-ui-style",Yt=(e)=>{while(e.firstChild)e.removeChild(e.fi
   attachments(first: 4) { nodes { id url title sourceType metadata } }
   outRelations: relations(first: 5) { nodes { id type relatedIssue { id identifier title url state { id name type color position } } } }
   inRelations: inverseRelations(first: 5) { nodes { id type issue { id identifier title url state { id name type color position } } } }
- } }
+ } pageInfo { hasNextPage endCursor } }
       comments(first: 100) { nodes { id body createdAt editedAt url user { id name displayName avatarUrl avatarBackgroundColor } parent { id } } }
       links: attachments(first: 50) { nodes { id title subtitle url sourceType metadata createdAt } }
       documents(first: 50) { nodes { id title url updatedAt } }

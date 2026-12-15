@@ -3,6 +3,7 @@ import { api } from '@openchamber-ext/shared-ui';
 import { host } from './host.ts';
 import type { ScopePreference } from './planning-scope.ts';
 import type { CoordinationState } from './coordinated-builds.ts';
+import type { CoordinationScope } from './coordination-tree.ts';
 
 export type FinishComments = 'off' | 'draft';
 
@@ -106,15 +107,24 @@ export const getScopePreference = async (identifier: string): Promise<ScopePrefe
 export const setScopePreference = (identifier: string, preference: ScopePreference): Promise<boolean> =>
   set(`scope:${identifier.toUpperCase()}`, preference);
 
-/** A parent's coordinated child-build progress. Local only, so a reopened frame can resume it. */
-export const getCoordination = async (identifier: string): Promise<CoordinationState | null> => {
-  const value = await get<CoordinationState>(`coordinate:${identifier.toUpperCase()}`);
+/** A parent's coordinated progress, stored separately for direct children and a whole subtree. */
+const coordinationKey = (identifier: string, scope: CoordinationScope): string =>
+  `coordinate:${identifier.toUpperCase()}${scope === 'subtree' ? ':subtree' : ''}`;
+
+const readCoordination = async (identifier: string, scope: CoordinationScope): Promise<CoordinationState | null> => {
+  const value = await get<CoordinationState>(coordinationKey(identifier, scope));
   return value && typeof value.identifier === 'string' && Array.isArray(value.children) ? value : null;
+};
+
+export const getCoordination = async (identifier: string, scope?: CoordinationScope): Promise<CoordinationState | null> => {
+  if (scope) return readCoordination(identifier, scope);
+  const states = await Promise.all([readCoordination(identifier, 'direct'), readCoordination(identifier, 'subtree')]);
+  return states.filter((state) => state !== null).sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
 };
 
 export const setCoordination = (identifier: string, state: CoordinationState): Promise<boolean> => {
   state.updatedAt = Date.now();
-  return set(`coordinate:${identifier.toUpperCase()}`, state);
+  return set(coordinationKey(identifier, state.scope ?? 'direct'), state);
 };
 
 /** The coordinator session started for a parent issue, so the card and dialog can follow it. */

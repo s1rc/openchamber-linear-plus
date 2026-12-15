@@ -7,6 +7,7 @@ import type { BuildSource } from './handoff-rules.ts';
 import { ISSUE_DETAIL } from './queries.ts';
 import type { IssueDetail, IssueDetailResult } from './types.ts';
 import type { WorkflowAssessment } from './workflow-fit.ts';
+import { discoverCoordinationTree, type CoordinationScope, type CoordinationTree } from './coordination-tree.ts';
 
 export type CoordinationStateName = 'pending' | 'running' | 'waiting' | 'done' | 'failed' | 'blocked';
 export type RegisteredProject = { id: string; name: string; directory: string; repository: string | null };
@@ -34,16 +35,23 @@ export type CoordinationChild = {
   error?: string;
   changes?: CoordinationChange[];
   workflow?: WorkflowAssessment | null;
+  /** Set for a leaf discovered through Whole subtree mode. */
+  scope?: CoordinationScope;
+  /** Umbrella identifiers between the selected root and this child, nearest last. */
+  path?: string[];
+  depth?: number;
 };
 export type CoordinationState = {
   identifier: string;
   createdAt: number;
   updatedAt: number;
   children: CoordinationChild[];
+  scope?: CoordinationScope;
   validation: 'pending';
 };
+export type CoordinationPlan = { candidates: CoordinationCandidate[]; tree: CoordinationTree };
 
-export type CoordinationCandidate = { issue: IssueDetail; source: BuildSource | null; child: CoordinationChild };
+export type CoordinationCandidate = { issue: IssueDetail; source: BuildSource | null; child: CoordinationChild; discoveryComplete?: boolean };
 
 const DONE = new Set(['completed', 'canceled', 'duplicate']);
 
@@ -212,16 +220,27 @@ export const orderCoordination = <T extends { identifier: string; dependsOn: str
   return { ordered, cycles };
 };
 
-/** Reads open children and their existing local plans. No session or Linear write starts here. */
-export const planCoordination = async (parent: IssueDetail, directory: string | null): Promise<CoordinationCandidate[]> => {
+const coordinationPath = (tree: CoordinationTree, root: string, identifier: string): string[] => {
+  const path: string[] = [];
+  const seen = new Set<string>();
+  let current = tree.byId.get(identifier)?.parentId ?? null;
+  while (current && current !== root && !seen.has(current)) {
+    path.unshift(current);
+    seen.add(current);
+    current = tree.byId.get(current)?.parentId ?? null;
+  }
+  return path;
+};
+
+/** Reads the selected direct children or subtree leaves and their local plans. No session or Linear write starts here. */
+export const planCoordination = async (parent: IssueDetail, directory: string | null, scopeMode: CoordinationScope = 'direct'): Promise<CoordinationPlan> => {
   const [linear, handoff, projects, scope, storage, cache, sessions] = await Promise.all([
     import('./linear.ts'), import('./handoff.ts'), loadRegisteredProjects(true), import('./planning-scope.ts'), import('./storage.ts'), import('./cache.ts'), import('./start-session.ts'),
   ]);
   const { gql } = linear;
   const { findBuildSource, previewPlan } = handoff;
-  const open = parent.children.nodes.filter((child) => !DONE.has(child.state.type)).slice(0, 12);
-  const details = await Promise.all(open.map(async (child) => (await gql<IssueDetailResult>(ISSUE_DETAIL, { id: child.identifier })).issue));
-  const candidates = await Promise.all(details.map(async (issue): Promise<CoordinationCandidate> => {
+  const tree = await discoverCoordinationTree(parent, scopeMode, async (identifier) => (await gql<IssueDetailResult>(ISSUE_DETAIL, { id: identifier })).issue);
+  const candidates = await Promise.all(tree.issues.map(async (issue): Promise<CoordinationCandidate> => {
     // Scope first: it decides which repository a linked session must be in to count as this child's plan.
     const discovery = await cache.load(scope.planningCacheKey(issue), () => scope.discoverIssuePlanning(issue)).catch(() => ({ repositories: [], relatedPlans: [] }));
     const preference = await storage.getScopePreference(issue.identifier);
@@ -265,9 +284,12 @@ export const planCoordination = async (parent: IssueDetail, directory: string | 
           ? 'The planning session has no finished plan.'
           : undefined);
     const planStartable = Boolean(source && preview && (('error' in preview && preview.error === 'The planning session has no reply to build from.') || (!('error' in preview) && !preview.isPlan)));
+    const node = tree.byId.get(issue.identifier);
+    const path = coordinationPath(tree, parent.identifier, issue.identifier);
     return {
       issue,
       source,
+      discoveryComplete: tree.complete,
       child: {
         identifier: issue.identifier,
         title: issue.title,
@@ -284,13 +306,16 @@ export const planCoordination = async (parent: IssueDetail, directory: string | 
         state: error ? 'blocked' : 'pending',
         ...(error ? { error } : {}),
         workflow: preview && !('error' in preview) ? preview.workflow : null,
+        scope: scopeMode,
+        ...(node ? { depth: node.depth } : {}),
+        ...(path.length ? { path } : {}),
       },
     };
   }));
   const identifiers = new Set(candidates.map((candidate) => candidate.child.identifier));
   const { ordered, cycles } = orderCoordination(candidates.map((candidate) => candidate.child));
   const byId = new Map(candidates.map((candidate) => [candidate.child.identifier, candidate]));
-  return ordered.map((child) => {
+  const orderedCandidates = ordered.map((child) => {
     const external = child.dependsOn.filter((dependency) => !identifiers.has(dependency));
     const error = child.error ?? (cycles.has(child.identifier)
       ? 'Dependency cycle inside this parent.'
@@ -299,12 +324,13 @@ export const planCoordination = async (parent: IssueDetail, directory: string | 
         : undefined);
     return { ...byId.get(child.identifier)!, child: { ...child, state: error ? 'blocked' : child.state, ...(error ? { error } : {}) } };
   });
+  return { candidates: orderedCandidates, tree };
 };
 
 type PrepareDeps = {
   listWorktrees: (projectId: string) => Promise<{ branch: string; directory: string; status: string }[]>;
   startSession: (input: Record<string, unknown>) => Promise<{ sessionId: string | null; directory?: string; worktree?: { directory: string } | null; failure?: string }>;
-  getState: (identifier: string) => Promise<CoordinationState | null>;
+  getState: (identifier: string, scope?: CoordinationScope) => Promise<CoordinationState | null>;
   setState: (identifier: string, state: CoordinationState) => Promise<boolean>;
   /** Keeps the empty session the worktree was made with, for the plan that starts there. */
   rememberPrepared?: (identifier: string, prepared: { directory: string; sessionId: string }) => Promise<unknown>;
@@ -319,7 +345,7 @@ const defaultPrepareDeps: PrepareDeps = {
     const { host } = await import('./host.ts');
     return host.startSession(input as never);
   },
-  getState: async (identifier) => (await import('./storage.ts')).getCoordination(identifier),
+  getState: async (identifier, scope) => (await import('./storage.ts')).getCoordination(identifier, scope),
   setState: async (identifier, state) => (await import('./storage.ts')).setCoordination(identifier, state),
   rememberPrepared: async (identifier, prepared) => (await import('./storage.ts')).setPreparedWorktree(identifier, prepared),
 };
@@ -336,14 +362,21 @@ export const prepareCoordinationWorktrees = async (parent: IssueDetail, candidat
   if (running.has(parent.identifier)) throw new Error('Wait for the coordinated builds before preparing more worktrees.');
   preparing.add(parent.identifier);
   try {
-    const previous = await deps.getState(parent.identifier);
-    const before = new Map(previous?.children.map((child) => [child.identifier, child]) ?? []);
+    const scope = candidates[0]?.child.scope ?? 'direct';
+    const previous = await deps.getState(parent.identifier, scope);
+    const compatible = previous && (previous.scope ?? 'direct') === scope ? previous : null;
+    const before = new Map(compatible?.children.map((child) => [child.identifier, child]) ?? []);
     const state: CoordinationState = {
       identifier: parent.identifier,
-      createdAt: previous?.createdAt ?? Date.now(),
+      createdAt: compatible?.createdAt ?? Date.now(),
       updatedAt: Date.now(),
+      scope,
       validation: 'pending',
-      children: candidates.map(({ child }) => ({ ...child, ...before.get(child.identifier) })),
+      children: appendSavedBuilds(
+        candidates.map(({ child }) => ({ ...child, ...before.get(child.identifier) })),
+        compatible,
+        candidates.some((candidate) => candidate.discoveryComplete === false),
+      ),
     };
     for (const candidate of candidates) {
       const child = state.children.find((item) => item.identifier === candidate.child.identifier)!;
@@ -399,7 +432,7 @@ export const canStartLocalPlan = (child: CoordinationChild): boolean =>
 
 type LocalPlanDeps = {
   startPlan: (issue: IssueDetail, options: { worktree: false; move: true; existing: string; directoryHint: string; existingSession?: string }) => Promise<{ started: boolean; sessionId?: string; error?: string }>;
-  getState: (identifier: string) => Promise<CoordinationState | null>;
+  getState: (identifier: string, scope?: CoordinationScope) => Promise<CoordinationState | null>;
   setState: (identifier: string, state: CoordinationState) => Promise<boolean>;
 };
 
@@ -412,19 +445,26 @@ export const startCoordinationPlans = async (parent: IssueDetail, candidates: Co
   if (running.has(parent.identifier)) throw new Error('Wait for the coordinated builds before starting more local plans.');
   const actual: LocalPlanDeps = deps ?? {
     startPlan: async (issue, options) => (await import('./start-session.ts')).startPlanFor(issue, options),
-    getState: async (identifier) => (await import('./storage.ts')).getCoordination(identifier),
+    getState: async (identifier, scope) => (await import('./storage.ts')).getCoordination(identifier, scope),
     setState: async (identifier, state) => (await import('./storage.ts')).setCoordination(identifier, state),
   };
   preparing.add(parent.identifier);
   try {
-    const previous = await actual.getState(parent.identifier);
-    const before = new Map(previous?.children.map((child) => [child.identifier, child]) ?? []);
+    const scope = candidates[0]?.child.scope ?? 'direct';
+    const previous = await actual.getState(parent.identifier, scope);
+    const compatible = previous && (previous.scope ?? 'direct') === scope ? previous : null;
+    const before = new Map(compatible?.children.map((child) => [child.identifier, child]) ?? []);
     const state: CoordinationState = {
       identifier: parent.identifier,
-      createdAt: previous?.createdAt ?? Date.now(),
+      createdAt: compatible?.createdAt ?? Date.now(),
       updatedAt: Date.now(),
+      scope,
       validation: 'pending',
-      children: candidates.map(({ child }) => ({ ...child, ...before.get(child.identifier) })),
+      children: appendSavedBuilds(
+        candidates.map(({ child }) => ({ ...child, ...before.get(child.identifier) })),
+        compatible,
+        candidates.some((candidate) => candidate.discoveryComplete === false),
+      ),
     };
     for (const candidate of candidates) {
       const child = state.children.find((item) => item.identifier === candidate.child.identifier)!;
@@ -467,21 +507,40 @@ export const startCoordinationPlans = async (parent: IssueDetail, candidates: Co
   }
 };
 
-/** Refreshing plans replaces stale blocked/failed states while preserving builds already done or in flight. */
-export const mergeCoordination = (parent: IssueDetail, previous: CoordinationState | null, candidates: CoordinationCandidate[]): CoordinationState => ({
-  identifier: parent.identifier,
-  createdAt: previous?.createdAt ?? Date.now(),
-  updatedAt: Date.now(),
-  validation: 'pending',
-  children: candidates.map(({ child }) => {
-    const old = previous?.children.find((item) => item.identifier === child.identifier);
-    return old && (old.state === 'done' || ((old.state === 'running' || old.state === 'waiting') && old.buildSessionId)) ? { ...child, ...old } : child;
-  }),
-});
+/** A partial discovery must not remove a build that is already done or still running. */
+const appendSavedBuilds = (children: CoordinationChild[], previous: CoordinationState | null, incomplete: boolean): CoordinationChild[] => {
+  if (!incomplete) return children;
+  for (const old of previous?.children ?? []) {
+    const activeOrDone = old.state === 'done' || ((old.state === 'running' || old.state === 'waiting') && old.buildSessionId);
+    if (activeOrDone && !children.some((child) => child.identifier === old.identifier)) children.push(old);
+  }
+  return children;
+};
 
-export const refreshCoordination = async (parent: IssueDetail, candidates: CoordinationCandidate[]): Promise<CoordinationState | null> => {
+/** Refreshing plans replaces stale blocked/failed states while preserving builds already done or in flight. */
+export const mergeCoordination = (parent: IssueDetail, previous: CoordinationState | null, candidates: CoordinationCandidate[]): CoordinationState => {
+  const scope = candidates[0]?.child.scope ?? previous?.scope ?? 'direct';
+  const compatible = previous && (previous.scope ?? 'direct') === scope ? previous : null;
+  const children = candidates.map(({ child }) => {
+    const old = compatible?.children.find((item) => item.identifier === child.identifier);
+    return old && (old.state === 'done' || ((old.state === 'running' || old.state === 'waiting') && old.buildSessionId)) ? { ...child, ...old } : child;
+  });
+  appendSavedBuilds(children, compatible, candidates.some((candidate) => candidate.discoveryComplete === false));
+  return {
+    identifier: parent.identifier,
+    createdAt: compatible?.createdAt ?? Date.now(),
+    updatedAt: Date.now(),
+    scope,
+    validation: 'pending',
+    children,
+  };
+};
+
+export const refreshCoordination = async (parent: IssueDetail, candidates: CoordinationCandidate[], scopeMode?: CoordinationScope, discoveryComplete = true): Promise<CoordinationState | null> => {
+  if (!discoveryComplete) return null;
   const storage = await import('./storage.ts');
-  const previous = await storage.getCoordination(parent.identifier);
+  const scope = scopeMode ?? candidates[0]?.child.scope ?? 'direct';
+  const previous = await storage.getCoordination(parent.identifier, scope);
   if (!previous) return null;
   const next = mergeCoordination(parent, previous, candidates);
   await storage.setCoordination(parent.identifier, next);
@@ -591,14 +650,14 @@ type CoordinationDeps = {
   startBuild: (issue: IssueDetail, source: BuildSource, options: { move: boolean; post: boolean }) => Promise<{ sessionId: string }>;
   readBuildTree: (sessionId: string) => Promise<BuildTree | null>;
   readChanges: (identifier: string) => Promise<CoordinationChange[]>;
-  getState: (identifier: string) => Promise<CoordinationState | null>;
+  getState: (identifier: string, scope?: CoordinationScope) => Promise<CoordinationState | null>;
   setState: (identifier: string, state: CoordinationState) => Promise<boolean>;
   delay: (ms: number) => Promise<void>;
 };
 
 /** Moves one child's row to another state, writing only when it changes. */
-const markChild = async (parent: string, identifier: string, deps: CoordinationDeps, patch: Partial<Pick<CoordinationChild, 'state' | 'error'>>): Promise<void> => {
-  const current = await deps.getState(parent);
+const markChild = async (parent: string, identifier: string, scope: CoordinationScope, deps: CoordinationDeps, patch: Partial<Pick<CoordinationChild, 'state' | 'error'>>): Promise<void> => {
+  const current = await deps.getState(parent, scope);
   const row = current?.children.find((item) => item.identifier === identifier);
   if (!current || !row) return;
   if (Object.entries(patch).every(([key, value]) => row[key as 'state' | 'error'] === value)) return;
@@ -624,7 +683,7 @@ const waitForBuild = async (parent: string, child: CoordinationChild, deps: Coor
         const waitsOnUser = tree.sessions.some((session) => WAITING.has(session.activity));
         if (waitsOnUser !== waiting) {
           waiting = waitsOnUser;
-          await markChild(parent, child.identifier, deps, { state: waitsOnUser ? 'waiting' : 'running' });
+          await markChild(parent, child.identifier, child.scope ?? 'direct', deps, { state: waitsOnUser ? 'waiting' : 'running' });
         }
         const busy = tree.sessions.some((session) => BUSY.has(session.activity));
         const ids = tree.sessions.map((session) => session.id).sort().join(',');
@@ -656,7 +715,7 @@ const defaultDeps: CoordinationDeps = {
   startBuild: async (issue, source, options) => (await import('./start-build.ts')).startBuildFor(issue, source, options),
   readBuildTree,
   readChanges,
-  getState: async (identifier) => (await import('./storage.ts')).getCoordination(identifier),
+  getState: async (identifier, scope) => (await import('./storage.ts')).getCoordination(identifier, scope),
   setState: async (identifier, state) => (await import('./storage.ts')).setCoordination(identifier, state),
   delay: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -666,13 +725,14 @@ const defaultDeps: CoordinationDeps = {
  * A failed child blocks its dependents but does not stop unrelated branches. The parent stays open for final validation.
  */
 export const runCoordination = async (parent: IssueDetail, candidates: CoordinationCandidate[], deps: CoordinationDeps = defaultDeps): Promise<CoordinationState> => {
+  const scope = candidates[0]?.child.scope ?? 'direct';
   if (running.has(parent.identifier)) {
-    const current = await deps.getState(parent.identifier);
+    const current = await deps.getState(parent.identifier, scope);
     if (current) return current;
   }
   running.add(parent.identifier);
   try {
-    const previous = await deps.getState(parent.identifier);
+    const previous = await deps.getState(parent.identifier, scope);
     const ordered = orderCoordination(candidates.map((candidate) => candidate.child)).ordered;
     const candidatesById = new Map(candidates.map((candidate) => [candidate.child.identifier, candidate]));
     const state = mergeCoordination(parent, previous, ordered.map((child) => candidatesById.get(child.identifier)!));

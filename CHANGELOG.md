@@ -2,6 +2,22 @@
 
 What changed in each Linear+ release. The newest is first. The release workflow uses a version's section as the notes of its GitHub release.
 
+## 1.4.2 (2026-12-15)
+
+### Added
+
+- Issue multi-selection opens a Linear-style command palette with Cmd+K. Direct Command property shortcuts open the matching submenu. Bulk actions cover properties, releases, team moves, parents, subscribers, favorites, reminders, customer requests, confirmed deletion, and the available copy formats.
+- Coordinate Builds adds an opt-in Whole subtree mode. It discovers open leaf issues recursively, links but does not build umbrella issues, and resolves formal blocking relations across hierarchy levels.
+
+### Changed
+
+- Direct and subtree coordination keep separate saved progress. Partial discovery, pagination, cycles, and capacity limits are reported without discarding active build progress. Automatic coordination accepts a parent plus 12 child issues without silently dropping the last child.
+
+### Fixed
+
+- The bulk palette uses full-width rows with right-aligned shortcuts and no unnecessary single-team footer. Command shortcuts work directly from a selection without falling through to browser Select All.
+- Mixed-team actions collect valid choices before applying, skip unsupported teams with an explanation, and prevent overlapping writes. Failed writes retain selection and report the affected issues.
+
 ## 1.4.1 (2026-12-14)
 
 ### Added

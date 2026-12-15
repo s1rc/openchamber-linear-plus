@@ -686,8 +686,11 @@ export const createApp = (deps: Deps) => {
     if (!IDENTIFIER.test(identifier) || !directory.startsWith('/')) return fail('Expected { parent: { identifier, directory }, mode, children }.', 400);
     const mode: CoordinatorMode = body.mode === 'plan' || body.mode === 'build' ? body.mode : 'auto';
     const planBudget = Math.min(8_000, Math.floor(40_000 / Math.max(1, Array.isArray(body.children) ? body.children.length : 1)));
+    const entries = Array.isArray(body.children) ? body.children : [];
+    // Twelve leaf issues plus the optional parent self step. More are rejected, never silently dropped.
+    if (entries.length > 13) return fail('One coordinator accepts at most 12 child issues plus the parent step.', 400);
     const children: CoordinatorChild[] = [];
-    for (const value of (Array.isArray(body.children) ? body.children : []).slice(0, 6)) {
+    for (const value of entries) {
       if (!isObject(value)) continue;
       const childIdentifier = typeof value.identifier === 'string' ? value.identifier.trim().toUpperCase() : '';
       const childDirectory = typeof value.directory === 'string' ? value.directory.trim() : '';
@@ -728,7 +731,7 @@ export const createApp = (deps: Deps) => {
     if (children.length === 0) return fail('No child issue had a worktree directory to coordinate.');
     if (mode === 'build' && !children.some((child) => child.planSessionId || child.buildSessionId)) return fail('No child has a ready plan or a build to continue.');
     const prompt = coordinationPrompt({ parent: { identifier, issueTitle: typeof parent.issueTitle === 'string' ? parent.issueTitle : null, directory }, mode, children });
-    if (prompt.length > 60_000) return fail('Too many children for one coordinator; coordinate them in smaller groups.');
+    if (prompt.length > 80_000) return fail('Too many children for one coordinator; coordinate them in smaller groups.');
     const parentFolder = mappedFor(directory);
     const choice = sessionChoice('build', parentFolder ? config.directories[parentFolder] : undefined, config.defaults);
     try {

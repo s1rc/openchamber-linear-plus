@@ -988,7 +988,7 @@ var ISSUE_DETAIL = `
       description
       creator { ${USER} }
       team { id key name issueEstimationType issueEstimationAllowZero issueEstimationExtended states(first: 100) { nodes { ${STATE} } } }
-      children(first: 50) { nodes { ${ISSUE_ROW} } }
+      children(first: 50) { nodes { ${ISSUE_ROW} } pageInfo { hasNextPage endCursor } }
       comments(first: 100) { nodes { id body createdAt editedAt url user { ${USER} } parent { id } } }
       links: attachments(first: 50) { nodes { id title subtitle url sourceType metadata createdAt } }
       documents(first: 50) { nodes { id title url updatedAt } }
@@ -2548,8 +2548,11 @@ var createApp = (deps) => {
       return fail("Expected { parent: { identifier, directory }, mode, children }.", 400);
     const mode = body.mode === "plan" || body.mode === "build" ? body.mode : "auto";
     const planBudget = Math.min(8000, Math.floor(40000 / Math.max(1, Array.isArray(body.children) ? body.children.length : 1)));
+    const entries = Array.isArray(body.children) ? body.children : [];
+    if (entries.length > 13)
+      return fail("One coordinator accepts at most 12 child issues plus the parent step.", 400);
     const children = [];
-    for (const value of (Array.isArray(body.children) ? body.children : []).slice(0, 6)) {
+    for (const value of entries) {
       if (!isObject2(value))
         continue;
       const childIdentifier = typeof value.identifier === "string" ? value.identifier.trim().toUpperCase() : "";
@@ -2601,7 +2604,7 @@ var createApp = (deps) => {
     if (mode === "build" && !children.some((child) => child.planSessionId || child.buildSessionId))
       return fail("No child has a ready plan or a build to continue.");
     const prompt = coordinationPrompt({ parent: { identifier, issueTitle: typeof parent.issueTitle === "string" ? parent.issueTitle : null, directory }, mode, children });
-    if (prompt.length > 60000)
+    if (prompt.length > 80000)
       return fail("Too many children for one coordinator; coordinate them in smaller groups.");
     const parentFolder = mappedFor(directory);
     const choice = sessionChoice("build", parentFolder ? config.directories[parentFolder] : undefined, config.defaults);

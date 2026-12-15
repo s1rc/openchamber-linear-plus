@@ -3,7 +3,7 @@
 export type StateType = 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled' | 'duplicate';
 
 export type PageInfo = { hasNextPage: boolean; endCursor: string | null };
-export type Connection<T> = { nodes: T[] };
+export type Connection<T> = { nodes: T[]; pageInfo?: PageInfo };
 export type Page<T> = { nodes: T[]; pageInfo: PageInfo };
 
 export type User = {
