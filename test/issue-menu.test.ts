@@ -61,6 +61,16 @@ describe('issueMenu', () => {
     expect(find(issueMenu(issue(), data()), 'status:s-prog').action).toEqual({ kind: 'change', change: { input: { stateId: 's-prog' }, patch: { state: STATES[3] } } });
   });
 
+  test('assignee choices put No assignee first, then you, then everyone else by name', () => {
+    const person = (id: string, name: string) => ({ id, name, displayName: id, avatarUrl: null, avatarBackgroundColor: '' });
+    const members = [person('u3', 'Zed Stone'), person('u1', 'Matt Witkowicz'), person('u2', 'Ada Park')];
+    const assignee = find(issueMenu(issue(), data({ members, viewer: members[1]! })), 'assignee');
+    expect(assignee.children!.map((c) => c.label)).toEqual(['No assignee', 'Matt Witkowicz', 'Ada Park', 'Zed Stone']);
+    const current = person('u9', 'Former Member');
+    const withCurrent = find(issueMenu(issue({ assignee: current }), data({ members, viewer: members[1]! })), 'assignee');
+    expect(withCurrent.children!.map((c) => c.label)).toEqual(['No assignee', 'Matt Witkowicz', 'Ada Park', 'Former Member', 'Zed Stone']);
+  });
+
   test('priority, assignee and estimate changes carry what Linear needs and how the row looks after', () => {
     const sections = issueMenu(issue(), data());
     expect(find(sections, 'priority:1').action).toMatchObject({ change: { input: { priority: 1 }, patch: { priority: 1 } } });

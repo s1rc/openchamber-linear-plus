@@ -48,6 +48,20 @@ export const patchIssue = (id: string, patch: IssuePatch): (() => void) =>
       }
       return changed ? rows : value;
     }
+    if (key.startsWith('child-issues:') && value instanceof Map) {
+      let changed = false;
+      const rows = new Map<string, IssueRow[]>();
+      for (const [parentId, children] of value as Map<string, IssueRow[]>) {
+        if (!children.some((issue) => issue.id === id)) {
+          rows.set(parentId, children);
+          continue;
+        }
+        const { description: _description, ...row } = patch;
+        rows.set(parentId, children.map((issue) => (issue.id === id ? { ...issue, ...row } : issue)));
+        changed = true;
+      }
+      return changed ? rows : value;
+    }
     if (key.startsWith('issue:') && typeof value === 'object' && value !== null && (value as { id?: string }).id === id) {
       // The detail carries its team with the team's states; a row's `team` has only id and key.
       const { team: _team, ...rest } = patch;

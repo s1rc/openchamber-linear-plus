@@ -9,9 +9,11 @@ import { host } from '../../shared/host.ts';
 import { Button, Checkbox, SearchField, SelectBlock } from '../../shared/kit.tsx';
 import { estimateScale, type Change } from '../../shared/moves.ts';
 import { useProjectMilestones, useTeamProjects } from '../../shared/projects.ts';
+import { orderAssigneeMembers } from '../../shared/issue-menu.ts';
 import { useOpenCycles, useTeamPeople } from '../../shared/team-data.ts';
 import type { IssueDetail, Label, Team } from '../../shared/types.ts';
 import { updateIssue, writeErrorText } from '../../shared/writes.ts';
+import { useWorkspace } from '../../shared/workspace.ts';
 import { LabelChip } from './issue-row.tsx';
 
 /** Saves one change and reports a refusal. */
@@ -63,12 +65,18 @@ export const PriorityEdit = ({ issue }: Props) => (
 );
 
 export const AssigneeEdit = ({ issue }: Props) => {
+  const viewer = useWorkspace().data?.viewer ?? null;
   const people = useTeamPeople(issue.team.id);
   const members = people.data?.members ?? [];
+  const current = issue.assignee && !members.some((m) => m.id === issue.assignee!.id) ? [issue.assignee] : [];
+  const ordered = orderAssigneeMembers([...current, ...members], viewer);
   const options = [
     { id: NONE, label: 'No assignee' },
-    ...(issue.assignee && !members.some((m) => m.id === issue.assignee!.id) ? [{ id: issue.assignee.id, label: issue.assignee.name }] : []),
-    ...members.map((m) => ({ id: m.id, label: m.name, hint: m.displayName !== m.name ? m.displayName : undefined })),
+    ...ordered.map((m) => ({
+      id: m.id,
+      label: m.name,
+      hint: m.id === viewer?.id ? 'you' : m.displayName !== m.name ? m.displayName : undefined,
+    })),
   ];
   return (
     <Row icon={issue.assignee ? <Avatar name={issue.assignee.name} url={issue.assignee.avatarUrl} size={16} /> : <span class="lin-avatar-empty lin-avatar-empty--sm" />}>
@@ -79,7 +87,7 @@ export const AssigneeEdit = ({ issue }: Props) => {
         options={options}
         onChange={(id) => {
           if (id === (issue.assignee?.id ?? NONE)) return;
-          const person = members.find((m) => m.id === id) ?? null;
+          const person = ordered.find((m) => m.id === id) ?? null;
           void save(issue, { input: { assigneeId: id === NONE ? null : id }, patch: { assignee: id === NONE ? null : person ?? issue.assignee } });
         }}
       />

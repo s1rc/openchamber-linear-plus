@@ -69,6 +69,8 @@ export type MenuData = {
   team: Pick<Team, 'cyclesEnabled' | 'issueEstimationType' | 'issueEstimationAllowZero' | 'issueEstimationExtended'> | undefined;
   estimates: number[];
   members?: User[];
+  /** The signed-in user, offered at the top of the assignee list. */
+  viewer?: User | null;
   labels?: Label[];
   projects?: Pick<ProjectSummary, 'id' | 'name' | 'color' | 'icon'>[];
   /** Undefined while the current project's milestones load; empty when there is no project. */
@@ -85,6 +87,14 @@ const SEARCH_AT = 8;
 const change = (input: Change['input'], patch: Change['patch']): MenuAction => ({ kind: 'change', change: { input, patch } });
 const prompt = (value: IssuePrompt): MenuAction => ({ kind: 'prompt', prompt: value });
 const relation = (value: RelationChoice, create: boolean): MenuAction => ({ kind: 'relation', relation: value, create });
+
+/** People for an assignee picker: you first, then everyone else by name. The caller puts "No assignee" above them. */
+export const orderAssigneeMembers = (members: User[], viewer: User | null | undefined): User[] => {
+  const sorted = [...members].sort((a, b) => a.name.localeCompare(b.name));
+  if (!viewer) return sorted;
+  const you = sorted.find((m) => m.id === viewer.id) ?? viewer;
+  return [you, ...sorted.filter((m) => m.id !== viewer.id)];
+};
 
 /** YYYY-MM-DD plus `days`, on the calendar (no time zone shift). */
 export const addDays = (date: string, days: number): string => {
@@ -143,7 +153,7 @@ export const issueMenu = (issue: IssueRow, data: MenuData): MenuSection[] => {
     })),
   };
   const members = data.members ?? [];
-  const people = issue.assignee && !members.some((m) => m.id === issue.assignee!.id) ? [issue.assignee, ...members] : members;
+  const people = orderAssigneeMembers(issue.assignee && !members.some((m) => m.id === issue.assignee!.id) ? [issue.assignee, ...members] : members, data.viewer);
   const assignee: MenuItem = {
     id: 'assignee', label: 'Assignee', shortcut: 'A', icon: { kind: 'glyph', name: 'assignee' }, loading: !data.members, searchable: people.length >= SEARCH_AT,
     children: [

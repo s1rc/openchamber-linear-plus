@@ -90,6 +90,7 @@ export const IssueMenu = ({ issue, x, y, propertiesOnly = false, initialOpen, on
     team,
     estimates: estimateScale(team),
     members: people.data?.members,
+    viewer: workspace.data?.viewer ?? null,
     labels: people.data?.labels,
     projects: projects.data,
     milestones: issue.project ? milestones.data : [],

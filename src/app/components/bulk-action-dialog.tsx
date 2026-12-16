@@ -11,7 +11,7 @@ import { acceptStateOf, estimateScale, type Change } from '../../shared/moves.ts
 import { gql } from '../../shared/linear.ts';
 import { CUSTOMERS, ISSUE_RELEASES } from '../../shared/queries.ts';
 import { useProjectMilestones, useTeamProjects } from '../../shared/projects.ts';
-import { useOpenCycles, useTeamPeople } from '../../shared/team-data.ts';
+import { useOpenCycles, useTeamPeople, useTeamsPeople } from '../../shared/team-data.ts';
 import type { CustomersResult, IssueReleasesResult, IssueRow, Label, Team } from '../../shared/types.ts';
 import { addCustomerRequest, deleteIssue, favoriteIssue, moveIssueToTeam, remindIssue, updateIssue } from '../../shared/writes.ts';
 import { useWorkspace } from '../../shared/workspace.ts';
@@ -21,7 +21,6 @@ import { MenuItemIcon } from './issue-menu.tsx';
 export type PropertyAction = 'status' | 'priority' | 'assignee' | 'due' | 'labels' | 'project' | 'milestone' | 'estimate' | 'cycle';
 type PaletteAction = PropertyAction | 'release' | 'team' | 'customer' | 'reminder' | 'delete';
 type Group = { id: string; key: string; team: Team | undefined; issues: IssueRow[] };
-type ChangeMap = Record<string, Change>;
 type Target = { issue: IssueRow; change: Change };
 type Operation = { issue: IssueRow; run: () => Promise<unknown> };
 
@@ -95,11 +94,10 @@ const CommandRow = ({ item, rowKey, active, shortcut, busy, onHover, onChoose }:
   </button>
 );
 
-const PropertyGroup = ({ group, action, query, selectedId, numeric, busy, activeKey, onHover, onChange, onLabel }: {
+const PropertyGroup = ({ group, action, query, numeric, busy, activeKey, onHover, onChange, onLabel }: {
   group: Group;
   action: PropertyAction;
   query: string;
-  selectedId: string | undefined;
   numeric: boolean;
   busy: boolean;
   activeKey: string | null;
@@ -111,15 +109,19 @@ const PropertyGroup = ({ group, action, query, selectedId, numeric, busy, active
   const issue = group.issues[0]!;
   const teamId = issue.team.id;
   const team = workspace.data?.teamsById.get(teamId);
-  const people = useTeamPeople(action === 'assignee' || action === 'labels' ? teamId : null);
+  const teamIds = [...new Set(group.issues.map((candidate) => candidate.team.id))];
+  const people = useTeamPeople(action === 'labels' ? teamId : null);
+  const assignees = useTeamsPeople(action === 'assignee' ? teamIds : []);
   const projects = useTeamProjects(action === 'project' ? [teamId] : []);
   const milestones = useProjectMilestones(action === 'milestone' ? issue.project?.id ?? null : null);
   const cycles = useOpenCycles(action === 'cycle' && team?.cyclesEnabled ? teamId : null, team?.activeCycle?.number);
+  const members = action === 'assignee' ? assignees.data : people.data?.members;
   const sections = issueMenu(issue, {
     states: workspace.data?.statesByTeam.get(teamId) ?? [],
     team,
     estimates: estimateScale(team),
-    members: people.data?.members,
+    members,
+    viewer: workspace.data?.viewer ?? null,
     labels: people.data?.labels,
     projects: projects.data,
     milestones: issue.project ? milestones.data : [],
@@ -149,12 +151,11 @@ const PropertyGroup = ({ group, action, query, selectedId, numeric, busy, active
         const checked = label
           ? group.issues.every((candidate) => candidate.labels.nodes.some((current) => current.id === label.id))
           : change ? group.issues.every((candidate) => matchesChange(candidate, change)) : item.checked;
-        const shown = { ...item, checked: selectedId ? selectedId === item.id : checked };
         const choose = () => {
           if (label) onLabel(group, label, checked === true);
           else if (change) onChange(group, item, change);
         };
-        return <CommandRow key={key} item={shown} rowKey={key} active={activeKey === key} shortcut={choiceShortcut(items, index, numeric)} busy={busy} onHover={() => onHover(key)} onChoose={choose} />;
+        return <CommandRow key={key} item={{ ...item, checked }} rowKey={key} active={activeKey === key} shortcut={choiceShortcut(items, index, numeric)} busy={busy} onHover={() => onHover(key)} onChoose={choose} />;
       })}
     </>
   );
@@ -232,9 +233,7 @@ const CustomerForm = ({ customerId, body, busy, onCustomer, onBody }: {
 export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClose, onDone }: { issues: IssueRow[]; viewerId: string; initialAction?: PropertyAction | null; onClose: () => void; onDone: () => void }) => {
   const workspace = useWorkspace();
   const [actionId, setActionId] = useState<PaletteAction | null>(initialAction);
-  const [values, setValues] = useState<ChangeMap>({});
-  const [selected, setSelected] = useState<Record<string, string>>({});
-  const [teamId, setTeamId] = useState('');
+  const [applied, setApplied] = useState<ReadonlySet<string>>(new Set());
   const [customerId, setCustomerId] = useState('');
   const [customerBody, setCustomerBody] = useState('');
   const [query, setQuery] = useState('');
@@ -260,11 +259,11 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
   const eligibleTeams = actionId === 'estimate'
     ? teams.filter((group) => estimateScale(group.team).length > 0)
     : actionId === 'cycle' ? teams.filter((group) => group.team?.cyclesEnabled) : teams;
-  const groups = actionId === 'milestone' ? projects : actionId === 'priority' || actionId === 'due'
+  // Assignee, priority and due date are not tied to a team's workflow: one choice covers every selected issue.
+  const groups = actionId === 'milestone' ? projects : actionId === 'priority' || actionId === 'due' || actionId === 'assignee'
     ? [{ id: 'all', key: '', team: undefined, issues }]
     : eligibleTeams;
   const targetCount = groups.reduce((count, group) => count + group.issues.length, 0);
-  const ready = groups.length > 0 && groups.every((group) => values[group.id]);
 
   const topItems = ACTIONS.filter((item) => {
     if (item.id === 'estimate') return teams.some((group) => estimateScale(group.team).length > 0);
@@ -305,8 +304,8 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
   const currentAction = topItems.find((item) => item.id === actionId);
 
   const finish = () => { onDone(); onClose(); };
-  const operate = async (operations: Operation[], keepOpen = false, verb = 'Updated') => {
-    if (!operations.length || writing.current) return;
+  const operate = async (operations: Operation[], keepOpen = false, verb = 'Updated'): Promise<boolean> => {
+    if (!operations.length || writing.current) return false;
     writing.current = true;
     setBusy(true);
     setError(null);
@@ -324,12 +323,13 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
       setError(`${failed.join(', ')} could not be updated. Successful changes were kept. Try again to retry the selection.`);
       writing.current = false;
       setBusy(false);
-      return;
+      return false;
     }
     await toast(host, 'success', `${verb} ${updated} ${updated === 1 ? 'issue' : 'issues'}.`);
     if (!keepOpen) finish();
     writing.current = false;
     if (keepOpen) setBusy(false);
+    return true;
   };
   const write = (targets: Target[], keepOpen = false) => operate(
     targets.map(({ issue, change }) => ({ issue, run: () => updateIssue(issue, change) })), keepOpen,
@@ -361,9 +361,7 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
       return;
     }
     setActionId(item.id as PaletteAction);
-    setValues({});
-    setSelected({});
-    setTeamId('');
+    setApplied(new Set());
     setCustomerId('');
     setCustomerBody('');
     setQuery('');
@@ -372,33 +370,21 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
   };
   const back = () => {
     setActionId(null);
-    setValues({});
-    setSelected({});
-    setTeamId('');
+    setApplied(new Set());
     setCustomerId('');
     setCustomerBody('');
     setQuery('');
     setActiveKey(null);
     setError(null);
   };
-  const choose = (group: Group, item: MenuItem, change: Change) => {
+  const choose = (group: Group, _item: MenuItem, change: Change) => {
     setError(null);
-    if (groups.length === 1) {
-      void write(group.issues.map((issue) => ({ issue, change })));
-      return;
-    }
-    setSelected((current) => ({ ...current, [group.id]: item.id }));
-    setValues((current) => ({ ...current, [group.id]: change }));
+    const complete = groups.every((candidate) => candidate.id === group.id || applied.has(candidate.id));
+    void write(group.issues.map((issue) => ({ issue, change })), !complete).then((ok) => {
+      if (ok) setApplied((current) => new Set(current).add(group.id));
+    });
   };
   const apply = () => {
-    if (actionId === 'team') {
-      const team = workspace.data?.teamsById.get(teamId);
-      const state = team ? acceptStateOf(team, workspace.data?.statesByTeam.get(team.id) ?? []) : null;
-      if (!team || !state) return;
-      const targets = issues.filter((issue) => issue.team.id !== team.id);
-      void operate(targets.map((issue) => ({ issue, run: () => moveIssueToTeam(issue, team.id, state.id) })), false, 'Moved');
-      return;
-    }
     if (actionId === 'customer') {
       if (!customerId || !customerBody.trim()) return;
       const body = customerBody.trim();
@@ -407,14 +393,14 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
     }
     if (actionId === 'delete') {
       void operate(issues.map((issue) => ({ issue, run: () => deleteIssue(issue) })), false, 'Deleted');
-      return;
     }
-    if (!ready) return;
-    const targets = groups.flatMap((group) => {
-      const change = values[group.id];
-      return change ? group.issues.map((issue) => ({ issue, change })) : [];
-    });
-    void write(targets);
+  };
+  const chooseTeam = (item: MenuItem) => {
+    const team = workspace.data?.teamsById.get(item.id.slice('team:'.length));
+    const state = team ? acceptStateOf(team, workspace.data?.statesByTeam.get(team.id) ?? []) : null;
+    if (!team || !state) return;
+    const targets = issues.filter((issue) => issue.team.id !== team.id);
+    void operate(targets.map((issue) => ({ issue, run: () => moveIssueToTeam(issue, team.id, state.id) })), false, 'Moved');
   };
   const chooseLabel = (group: Group, label: Label, checked: boolean) => {
     void write(group.issues.map((issue) => ({ issue, change: labelsChange(issue, [label], checked ? 'remove' : 'add') })), true);
@@ -458,8 +444,8 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
     if (busy) return;
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && actionId) {
       event.preventDefault();
-      if (actionId === 'labels' || actionId === 'release') finish();
-      else if (groups.length > 1 || actionId === 'team' || actionId === 'customer' || actionId === 'delete') apply();
+      if (actionId === 'customer' || actionId === 'delete') apply();
+      else if (actionId === 'labels' || actionId === 'release' || actionId === 'team' || isPropertyAction(actionId)) finish();
       return;
     }
     if (event.key === 'ArrowLeft' && actionId && !query) { event.preventDefault(); back(); return; }
@@ -503,14 +489,10 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  const applyLabel = busy ? 'Applying...'
-    : actionId === 'team' ? `Move to ${workspace.data?.teamsById.get(teamId)?.name ?? 'team'}`
-      : actionId === 'customer' ? 'Add Request'
-        : actionId === 'delete' ? 'Delete Issues'
-          : `Apply to ${targetCount} ${targetCount === 1 ? 'issue' : 'issues'}`;
-  const applyEnabled = actionId === 'team' ? Boolean(teamId)
-    : actionId === 'customer' ? Boolean(customerId && customerBody.trim())
-      : actionId === 'delete' ? true : ready;
+  const applyLabel = busy ? 'Applying...' : actionId === 'customer' ? 'Add Request' : 'Delete Issues';
+  const applyEnabled = actionId === 'customer' ? Boolean(customerId && customerBody.trim()) : true;
+  const hasFooter = actionId === 'labels' || actionId === 'release' || actionId === 'customer' || actionId === 'delete'
+    || (isPropertyAction(actionId) && groups.length > 1);
 
   return (
     <div class="lin-modal-backdrop lin-command-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
@@ -539,7 +521,6 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
                 group={group}
                 action={actionId}
                 query={query}
-                selectedId={selected[group.id]}
                 numeric={groups.length === 1}
                 busy={busy}
                 activeKey={activeKey}
@@ -557,7 +538,7 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
           )}
           {actionId === 'team' && (
             <>
-              <SimpleChoices items={teamItems.map((item) => ({ ...item, checked: item.id === `team:${teamId}` }))} query={query} busy={busy} activeKey={activeKey} onHover={setActiveKey} onChoose={(item) => setTeamId(item.id.slice('team:'.length))} />
+              <SimpleChoices items={teamItems} query={query} busy={busy} activeKey={activeKey} onHover={setActiveKey} onChoose={chooseTeam} />
               <div class="lin-command-note">Issues get new identifiers and start in the destination team's default status. Team-only labels and cycles may be removed.</div>
             </>
           )}
@@ -574,13 +555,13 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
           {actionId === 'cycle' && targetCount < issues.length && <div class="lin-command-note">Issues in teams without cycles keep their current cycle.</div>}
         </div>
         {error && <div class="lin-command-error"><Banner tone="error" title="Some changes were not saved" body={error} /></div>}
-        {actionId && (actionId === 'labels' || actionId === 'release' || actionId === 'team' || actionId === 'customer' || actionId === 'delete' || groups.length > 1) && (
+        {hasFooter && (
           <div class="lin-command-foot">
             <Button label="Back" variant="ghost" size="sm" disabled={busy} onClick={back} />
             <span class="sui-grow" />
-            {actionId === 'labels' || actionId === 'release'
-              ? <Button label="Done" size="sm" disabled={busy} onClick={finish} />
-              : <Button label={applyLabel} variant={actionId === 'delete' ? 'destructive' : undefined} size="sm" disabled={!applyEnabled || busy} onClick={apply} />}
+            {actionId === 'customer' || actionId === 'delete'
+              ? <Button label={applyLabel} variant={actionId === 'delete' ? 'destructive' : undefined} size="sm" disabled={!applyEnabled || busy} onClick={apply} />
+              : <Button label="Done" size="sm" disabled={busy} onClick={finish} />}
           </div>
         )}
       </div>

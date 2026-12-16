@@ -682,20 +682,14 @@ const tests: Test[] = [
       await ctx.frame.getByRole('checkbox', { name: 'Select MOB-5' }).first().click();
       await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: '⌘ Actions' }).click();
       await palette.locator('[data-command-item="status"]').click();
-      const apply = palette.getByRole('button', { name: 'Apply to 2 issues' });
-      expect(await apply.isDisabled(), 'a mixed-team action waits for one choice per team');
-      await palette.locator('[data-command-key="t-eng:status:t-eng-review"]').click();
-      expect(await apply.isDisabled(), 'one team choice is not enough');
-      await palette.locator('[data-command-key="t-mob:status:t-mob-todo"]').click();
-      await until(() => apply.isEnabled(), 'Apply enables after both teams have a status');
+      expect(await palette.getByRole('button', { name: /Apply to/ }).count() === 0, 'a mixed-team property action needs no Apply button');
       const beforeTeams = calls.length;
-      await ctx.page.keyboard.press('Meta+Enter');
-      await until(async () => {
-        const writes = calls.slice(beforeTeams).filter((call) => call.key.includes('mutation IssueUpdate') && call.hit);
-        return writes.some((call) => call.key.includes('"id":"i-eng-11"') && call.key.includes('"stateId":"t-eng-review"'))
-          && writes.some((call) => call.key.includes('"id":"i-mob-5"') && call.key.includes('"stateId":"t-mob-todo"'));
-      }, 'Apply writes each team its own status');
-      await until(async () => (await palette.count()) === 0 && (await ctx.frame.locator('.lin-bulk-bar').count()) === 0, 'Cmd+Enter finishes the staged action');
+      await palette.locator('[data-command-key="t-eng:status:t-eng-review"]').click();
+      await until(async () => calls.slice(beforeTeams).some((call) => call.hit && call.key.includes('"id":"i-eng-11"') && call.key.includes('"stateId":"t-eng-review"')), 'the team choice applies at once');
+      expect(await palette.count() === 1, 'the palette stays open for the other team');
+      await palette.locator('[data-command-key="t-mob:status:t-mob-todo"]').click();
+      await until(async () => calls.slice(beforeTeams).some((call) => call.hit && call.key.includes('"id":"i-mob-5"') && call.key.includes('"stateId":"t-mob-todo"')), 'the next team choice applies at once');
+      await until(async () => (await palette.count()) === 0 && (await ctx.frame.locator('.lin-bulk-bar').count()) === 0, 'the last team choice finishes the action');
       await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
       await ctx.frame.getByRole('checkbox', { name: 'Select MOB-5' }).first().click();
       await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: '⌘ Actions' }).click();
@@ -775,8 +769,7 @@ const tests: Test[] = [
       await openFor('ENG-11');
       await palette.locator('[data-command-item="team"]').click();
       await palette.locator('[data-command-item="team:t-mob"]').click();
-      await palette.getByRole('button', { name: 'Move to Mobile' }).click();
-      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation IssueUpdate') && call.key.includes('"teamId":"t-mob"') && call.key.includes('"stateId":"t-mob-todo"')), 'team move uses the destination default status');
+      await until(async () => calls.some((call) => call.hit && call.key.includes('mutation IssueUpdate') && call.key.includes('"teamId":"t-mob"') && call.key.includes('"stateId":"t-mob-todo"')), 'team move applies on choice with the destination default status');
 
       await openFor('ENG-14');
       await palette.locator('[data-command-item="delete"]').click();

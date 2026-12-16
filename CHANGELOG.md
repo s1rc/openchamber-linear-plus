@@ -2,6 +2,17 @@
 
 What changed in each Linear+ release. The newest is first. The release workflow uses a version's section as the notes of its GitHub release.
 
+## 1.4.3 (2026-12-15)
+
+### Changed
+
+- Choice-based bulk submenu actions apply as soon as a value is picked, with no Apply step. Mixed-team choices apply to each team as it is chosen, and the palette closes after the last team. Assign, priority, due date, and team move apply to the whole selection at once; customer requests and delete keep their submit and confirmation buttons.
+
+### Fixed
+
+- Bulk assignee changes update the issue list immediately, including rows loaded from nested sub-issues.
+- Assignee pickers list No assignee first, then the signed-in user, then everyone else by name.
+
 ## 1.4.2 (2026-12-15)
 
 ### Added

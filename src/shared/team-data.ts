@@ -25,6 +25,16 @@ export const useTeamPeople = (teamId: string | null) =>
     return { members: team.members.nodes.filter((m) => m.active).sort(byName), labels };
   });
 
+/** Active members of any of the teams, each once, by name. */
+export const useTeamsPeople = (teamIds: string[]) =>
+  useQuery(teamIds.length ? `pickers-people:${[...new Set(teamIds)].sort().join(',')}` : null, async () => {
+    const teams = await Promise.all([...new Set(teamIds)].map(fetchTeamPeople));
+    const seen = new Set<string>();
+    return teams.flatMap((t) => t.members.nodes)
+      .filter((m) => m.active && !seen.has(m.id) && seen.add(m.id))
+      .sort(byName);
+  });
+
 /** People by id, for naming the actors in a project's activity. */
 export const useUsers = (ids: string[]) =>
   useQuery(ids.length ? `users:${[...ids].sort().join(',')}` : null, async () => {

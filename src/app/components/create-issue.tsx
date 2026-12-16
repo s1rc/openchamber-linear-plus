@@ -12,6 +12,7 @@ import { Button, Select, Switch, TextField } from '../../shared/kit.tsx';
 import { acceptStateOf, estimateScale } from '../../shared/moves.ts';
 import { useTeamProjects } from '../../shared/projects.ts';
 import { getAssignToMe } from '../../shared/storage.ts';
+import { orderAssigneeMembers } from '../../shared/issue-menu.ts';
 import { useOpenCycles, useTeamPeople } from '../../shared/team-data.ts';
 import type { IssueRow, Label } from '../../shared/types.ts';
 import { useWorkspace } from '../../shared/workspace.ts';
@@ -159,9 +160,12 @@ export const useIssueForm = ({ teamIds, projectId = null, parentId, initial, dra
           searchable
           options={[
             { id: NONE, label: 'No assignee' },
-            // You are offered even before the team's people load, or when you are not a member of that team.
-            ...(viewer && !(people.data?.members ?? []).some((m) => m.id === viewer.id) ? [{ id: viewer.id, label: viewer.name, hint: 'you' }] : []),
-            ...(people.data?.members ?? []).map((m) => ({ id: m.id, label: m.name, ...(m.id === viewer?.id ? { hint: 'you' } : {}) })),
+            // You are offered first, even before the team's people load or when you are not a member of that team.
+            ...orderAssigneeMembers(people.data?.members ?? [], viewer).map((m) => ({
+              id: m.id,
+              label: m.name,
+              ...(m.id === viewer?.id ? { hint: 'you' } : {}),
+            })),
           ]}
           onChange={setAssigneeId}
         />
