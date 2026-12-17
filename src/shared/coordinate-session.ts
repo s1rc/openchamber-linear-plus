@@ -5,6 +5,7 @@ import { orderCoordination, routePlanSession, type CoordinationCandidate, type C
 import { host } from './host.ts';
 import { issueContext } from './issue-context.ts';
 import { clearPreparedWorktree, getPreparedWorktree, setCoordinatorRun } from './storage.ts';
+import { coordinatorParentWorktree, sourceForWorktree } from './coordinator-worktree.ts';
 import { planPrompt, type CoordinatorMode } from '../service/handoff.ts';
 import type { BuildSource } from './handoff-rules.ts';
 import { estimateLabel } from './format.ts';
@@ -58,16 +59,19 @@ export const startCoordinator = async (parent: IssueDetail, parentDirectory: str
       ...(needsPlan ? { planPrompt: planPrompt({ identifier: candidate.issue.identifier, issueTitle: candidate.issue.title, branch: candidate.issue.branchName || null, directory, context: issueContext(candidate.issue), scale, child: true }).slice(0, 7_000) } : {}),
     }];
   }))).flat();
-  const parentDirectoryForRun = source?.directory ?? parentDirectory;
+  const parentWorktree = await coordinatorParentWorktree(parent, parentDirectory, source);
+  if (!parentWorktree.ready || !parentWorktree.directory) throw new Error(parentWorktree.error ?? 'Create the parent issue worktree before starting the coordinator.');
+  const parentDirectoryForRun = parentWorktree.directory;
+  const parentSource = sourceForWorktree(source, parentDirectoryForRun);
   const parentStep = await (async () => {
     if (!parentDirectoryForRun?.startsWith('/')) return null;
-    const preview = source
-      ? await (await import('./handoff.ts')).previewPlan({ source, identifier: parent.identifier }).catch(() => null)
+    const preview = parentSource
+      ? await (await import('./handoff.ts')).previewPlan({ source: parentSource, identifier: parent.identifier }).catch(() => null)
       : null;
-    const planReady = Boolean(source && preview && !('error' in preview) && preview.isPlan);
+    const planReady = Boolean(parentSource && preview && !('error' in preview) && preview.isPlan);
     const prepared = mode !== 'build' ? await getPreparedWorktree(parent.identifier).catch(() => null) : null;
     const { planSessionId, pendingPlanSessionId, adoptPrepared } = routePlanSession({
-      existingSessionId: source?.sessionId ?? '',
+      existingSessionId: parentSource?.sessionId ?? '',
       planReady,
       prepared,
       directory: parentDirectoryForRun,
@@ -85,7 +89,7 @@ export const startCoordinator = async (parent: IssueDetail, parentDirectory: str
       branch: parent.branchName || null,
       dependsOn: [] as string[],
       ...(planSessionId ? { planSessionId } : {}),
-      ...(source?.title ? { planSessionTitle: source.title } : {}),
+      ...(parentSource?.title ? { planSessionTitle: parentSource.title } : {}),
       ...(pendingPlanSessionId ? { pendingPlanSessionId } : {}),
       ...(needsPlan ? { planPrompt: planPrompt({ identifier: parent.identifier, issueTitle: parent.title, branch: parent.branchName || null, directory: parentDirectoryForRun, context: issueContext(parent), scale, child: true }).slice(0, 7_000) } : {}),
     };

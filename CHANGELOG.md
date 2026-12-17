@@ -2,6 +2,12 @@
 
 What changed in each Linear+ release. The newest is first. The release workflow uses a version's section as the notes of its GitHub release.
 
+## 1.4.4 (2026-12-16)
+
+### Fixed
+
+- Create worktrees prepares the parent issue's worktree in its project as well as the child worktrees, and Start coordinator runs the coordinator and its parent step there instead of the repository's main checkout.
+
 ## 1.4.3 (2026-12-15)
 
 ### Changed

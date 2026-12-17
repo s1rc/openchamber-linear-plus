@@ -12,6 +12,7 @@ import { Banner, Button, Select, Spinner } from '../../shared/kit.tsx';
 import { getCoordination, getCoordinatorRun, type CoordinatorRun } from '../../shared/storage.ts';
 import { projectForDirectory } from '../../shared/start-session.ts';
 import { startCoordinator, syncCoordinatorPlans } from '../../shared/coordinate-session.ts';
+import { coordinatorParentWorktree, createCoordinatorParentWorktree, sourceForWorktree, type CoordinatorWorktreeState } from '../../shared/coordinator-worktree.ts';
 import type { CoordinatorMode } from '../../service/handoff.ts';
 import type { CoordinationScope, CoordinationTree } from '../../shared/coordination-tree.ts';
 import type { BuildSource } from '../../shared/handoff-rules.ts';
@@ -133,6 +134,7 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [parentWorktree, setParentWorktree] = useState<CoordinatorWorktreeState | null>(null);
   const [launching, setLaunching] = useState(false);
   const [syncingPlans, setSyncingPlans] = useState(false);
   const [mode, setMode] = useState<CoordinatorMode>('auto');
@@ -146,16 +148,27 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
     setError(null);
     setCandidates([]);
     setTree(null);
+    setParentWorktree(null);
     try {
       // Never spin forever: a host read that stalls must return the dialog to a retry, not a stuck spinner.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(scope === 'subtree' ? 'Reading subtree plans took too long. Retry, or coordinate a smaller subtree.' : 'Reading child plans took too long. Retry, or open the child issues directly.')), scope === 'subtree' ? 45_000 : 20_000);
       });
-      const next = await Promise.race([planCoordination(parent, directory, scope), timeout]).finally(() => clearTimeout(timer));
+      const parentRead: Promise<CoordinatorWorktreeState | null> = directory
+        ? coordinatorParentWorktree(parent, directory, source ?? null).catch((failure) => ({
+          ready: false, directory: null, projectId: null, branch: parent.branchName || null,
+          error: failure instanceof Error ? failure.message : String(failure),
+        }))
+        : Promise.resolve(null);
+      const [next, parentState] = await Promise.race([
+        Promise.all([planCoordination(parent, directory, scope), parentRead]),
+        timeout,
+      ]).finally(() => clearTimeout(timer));
       if (current !== generation.current) return;
       setCandidates(next.candidates);
       setTree(next.tree);
+      setParentWorktree(parentState);
       // The rows are ready; saving the refreshed state must not hold the dialog open.
       void refreshCoordination(parent, next.candidates, scope, next.tree.complete).catch(() => undefined);
     } catch (failure) {
@@ -164,7 +177,7 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
       if (current === generation.current) setLoading(false);
     }
   };
-  useEffect(() => { void prepare(); }, [parent.identifier, directory, scope]);
+  useEffect(() => { void prepare(); }, [parent.identifier, directory, scope, source?.sessionId, source?.directory]);
 
   // The parent already knows its children: draw them at once and fill plans and repositories as they arrive.
   const previewRows: CoordinationChild[] = scope === 'subtree' ? [] : parent.children.nodes
@@ -182,10 +195,14 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
   ];
   const blockerGateClosed = coordinatorBlockers.length > 0 && !acceptBlockers;
   const ready = candidates.filter((candidate) => candidate.child.state === 'pending').length;
-  const prepareCount = candidates.filter((candidate) => {
+  const parentReady = parentWorktree?.ready === true;
+  const parentSource = sourceForWorktree(source, parentWorktree?.directory ?? null);
+  const parentNeedsWorktree = Boolean(directory) && parentWorktree !== null && !parentWorktree.ready;
+  const childPrepareCount = candidates.filter((candidate) => {
     const saved = stored?.children.find((child) => child.identifier === candidate.child.identifier);
     return !candidate.source && candidate.child.projectId && !candidate.child.worktreeReady && !saved?.worktreeReady;
   }).length;
+  const prepareCount = childPrepareCount + (parentNeedsWorktree ? 1 : 0);
   const planTargets = candidates.filter((candidate) => {
     const saved = stored?.children.find((child) => child.identifier === candidate.child.identifier);
     return canStartLocalPlan({ ...candidate.child, ...saved });
@@ -196,7 +213,7 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
     const saved = savedFor(candidate.child.identifier);
     return !candidate.source && !candidate.child.worktreeReady && !saved?.worktreeReady;
   });
-  const blockedPrepare = prepareCount === 0 ? awaitingWorktree.filter((candidate) => candidate.child.error) : [];
+  const blockedPrepare = childPrepareCount === 0 ? awaitingWorktree.filter((candidate) => candidate.child.error) : [];
   const hasBuilds = Boolean(stored?.children.some((child) => child.buildSessionId || child.state === 'done' || child.state === 'failed'));
   const canStart = candidates.length > 0 && (ready > 0 || Boolean(stored && summary.failed)) && !starting && !coordinationRunning(parent.identifier);
   const coordinatorModeText = mode === 'auto'
@@ -204,16 +221,17 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
     : mode === 'plan'
       ? 'Starts or continues plans, then stops. It starts no builds.'
       : 'Builds only children with finished plans. It starts no new plans.';
-  const coordinatorMissingWorktrees = candidates.filter((candidate) => {
+  const coordinatorMissingChildWorktrees = candidates.filter((candidate) => {
     const saved = savedFor(candidate.child.identifier);
     const worktree = saved?.worktreeDirectory ?? candidate.child.worktreeDirectory ?? saved?.directory ?? candidate.child.directory;
     return !worktree?.startsWith('/');
   }).length;
-  const coordinateReady = candidates.length > 0 && Boolean(directory)
+  const missingForStart = (parentNeedsWorktree ? 1 : 0) + (mode === 'build' ? 0 : coordinatorMissingChildWorktrees);
+  const coordinateReady = candidates.length > 0 && Boolean(directory) && parentReady
     // Planning every child must not silently leave out children whose worktree does not exist yet. Build-only mode
     // may intentionally select just the children whose plans are already ready.
-    && (mode === 'build' || coordinatorMissingWorktrees === 0)
-    && (mode !== 'build' || Boolean(source?.sessionId) || candidates.some((candidate) => {
+    && (mode === 'build' || coordinatorMissingChildWorktrees === 0)
+    && (mode !== 'build' || Boolean(parentSource?.sessionId) || candidates.some((candidate) => {
       const saved = savedFor(candidate.child.identifier);
       return candidate.source || saved?.planSessionId || saved?.buildSessionId;
     }));
@@ -263,9 +281,15 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
   const prepareWorktrees = async () => {
     setPreparing(true);
     try {
+      const parentResult = parentNeedsWorktree && directory
+        ? await createCoordinatorParentWorktree(parent, directory, source ?? null)
+        : null;
+      if (parentResult) setParentWorktree(parentResult);
+      const alreadyReady = new Set(candidates.filter((candidate) => candidate.child.worktreeReady).map((candidate) => candidate.child.identifier));
       const result = await prepareCoordinationWorktrees(parent, candidates);
-      const count = result.children.filter((child) => child.worktreeReady && !child.planSessionId).length;
-      await toast(host, 'success', `Prepared ${count} child ${count === 1 ? 'worktree' : 'worktrees'}. Next: start the plans from this dialog or with a coordinator.`);
+      const childCount = result.children.filter((child) => child.worktreeReady && !child.planSessionId && !alreadyReady.has(child.identifier)).length;
+      const count = childCount + (parentResult?.created ? 1 : 0);
+      await toast(host, 'success', `Prepared ${count} ${count === 1 ? 'worktree' : 'worktrees'}. Next: start the plans from this dialog or with a coordinator.`);
     } catch (failure) {
       await toast(host, 'error', failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -384,7 +408,7 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
           <div class="lin-coordinate-action-title">Manual steps</div>
           {prepareCount > 0 && (
             <div class="lin-coordinate-action-row">
-              <Button label={preparing ? 'Creating worktrees...' : `Create ${prepareCount} ${prepareCount === 1 ? 'worktree' : 'worktrees'}`} size="sm" disabled={starting || preparing || launching || coordinationRunning(parent.identifier) || coordinationPreparing(parent.identifier)} onClick={() => { void prepareWorktrees(); }} />
+              <Button label={preparing ? 'Creating worktrees...' : `Create ${prepareCount} ${prepareCount === 1 ? 'worktree' : 'worktrees'}`} size="sm" disabled={loading || starting || preparing || launching || coordinationRunning(parent.identifier) || coordinationPreparing(parent.identifier)} onClick={() => { void prepareWorktrees(); }} />
               <div class="sui-small sui-muted lin-coordinate-action-text">Creates worktrees and empty linked sessions only. No planning, code changes, builds, pushes, or merge requests.</div>
             </div>
           )}
@@ -415,10 +439,14 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
             ]} />
             <Button label={launching ? 'Starting coordinator...' : coordinator ? 'Start new coordinator' : 'Start coordinator'} size="sm" variant="outline" disabled={launching || starting || preparing || blockerGateClosed || !coordinateReady} onClick={() => { void coordinate(); }} />
           </div>
-          {mode !== 'build' && coordinatorMissingWorktrees > 0 && (
-            <div class="sui-small sui-muted">Create the missing {coordinatorMissingWorktrees} {coordinatorMissingWorktrees === 1 ? 'worktree' : 'worktrees'} first. Start coordinator does not create worktrees or include children without one.</div>
+          {!loading && missingForStart > 0 && (
+            <div class="sui-small sui-muted">Create the missing {missingForStart} {missingForStart === 1 ? 'worktree' : 'worktrees'} first. Start coordinator runs in the parent issue worktree and includes only children with one; it does not create worktrees.</div>
           )}
-          <div class="sui-small sui-muted">{coordinatorModeText} One session reuses existing worktrees and plan sessions, relays every child question to you, and reports every result.</div>
+          {parentWorktree?.error && <div class="sui-small lin-planning-error">{parentWorktree.error}</div>}
+          {parentReady && parentWorktree?.directory && (
+            <div class="sui-small sui-muted" title={parentWorktree.directory}>Parent worktree: {parentWorktree.directory.split('/').filter(Boolean).pop()}</div>
+          )}
+          <div class="sui-small sui-muted">{coordinatorModeText} One session reuses the parent issue worktree and existing plan sessions, relays every child question to you, and reports every result.</div>
           <div class="sui-small sui-muted">Use either the manual steps or a coordinator for a run, not both.</div>
         </section>
         {stored && summary.total > 0 && hasBuilds && (
