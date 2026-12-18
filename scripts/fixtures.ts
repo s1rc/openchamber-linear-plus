@@ -304,6 +304,11 @@ workspace[key(Q.TEAM_PEOPLE, { teamId: 't-eng' })] = ok({ team: {
   labels: page([labelBug, labelApi, labelPerf, { id: 'l-ux', name: 'UX', color: '#bb87fc' }]),
 } });
 workspace[key(Q.WORKSPACE_LABELS)] = ok({ issueLabels: page([{ id: 'l-security', name: 'Security', color: '#eb5757', team: null }, { ...labelBug, team: { id: 't-eng' } }]) });
+workspace[key(Q.TEAM_PEOPLE, { teamId: 't-mob' })] = ok({ team: {
+  id: 't-mob',
+  members: page([{ ...ada, active: true }, { ...matt, active: true }]),
+  labels: page([{ id: 'l-mob-ios', name: 'iOS', color: '#f2994a' }]),
+} });
 workspace[key(Q.TEAM_CYCLES, { teamId: 't-eng', minNumber: 42 })] = ok({ team: { id: 't-eng', key: 'ENG', name: 'Engineering', cycles: { nodes: cycles.slice(2) } } });
 const updated = (row: Record<string, unknown>) => ok({ issueUpdate: { success: true, issue: row } });
 const refused = { status: 200, body: JSON.stringify({ errors: [{ message: 'Invalid scope: `write` required', extensions: { code: 'FORBIDDEN' } }] }) };
@@ -311,6 +316,11 @@ const update = (id: string, input: Record<string, unknown>) => key(Q.ISSUE_UPDAT
 const [eng11, , eng13, , eng15] = engIssues;
 workspace[update('i-eng-11', { stateId: 't-eng-review' })] = updated({ ...eng11, state: engStates['In Review'] });
 workspace[update('i-eng-12', { stateId: 't-eng-review' })] = updated({ ...engIssues[1]!, state: engStates['In Review'] });
+workspace[update('i-eng-11', { addedLabelIds: ['l-ux'] })] = updated({ ...eng11, labels: { nodes: [...eng11.labels.nodes, { id: 'l-ux', name: 'UX', color: '#bb87fc' }] } });
+workspace[update('i-eng-12', { addedLabelIds: ['l-ux'] })] = updated({ ...engIssues[1]!, labels: { nodes: [...engIssues[1]!.labels.nodes, { id: 'l-ux', name: 'UX', color: '#bb87fc' }] } });
+workspace[update('i-eng-11', { addedLabelIds: ['l-security'] })] = updated({ ...eng11, labels: { nodes: [...eng11.labels.nodes, { id: 'l-security', name: 'Security', color: '#eb5757' }] } });
+workspace[update('i-mob-5', { addedLabelIds: ['l-security'] })] = updated({ ...mobIssue, labels: { nodes: [...mobIssue.labels.nodes, { id: 'l-security', name: 'Security', color: '#eb5757' }] } });
+workspace[update('i-mob-5', { addedLabelIds: ['l-mob-ios'] })] = updated({ ...mobIssue, labels: { nodes: [...mobIssue.labels.nodes, { id: 'l-mob-ios', name: 'iOS', color: '#f2994a' }] } });
 workspace[update('i-eng-11', { cycleId: 'c-43' })] = updated({ ...eng11, cycle: { id: 'c-43', number: 43, name: null } });
 workspace[update('i-eng-11', { teamId: 't-mob', stateId: 't-mob-todo' })] = updated({ ...eng11, identifier: 'MOB-50', team: { id: 't-mob', key: 'MOB' }, state: mobStates.Todo, cycle: null });
 workspace[update('i-eng-11', { projectMilestoneId: 'm2' })] = updated({ ...eng11, projectMilestone: { id: 'm2', name: 'Idempotent payments' } });

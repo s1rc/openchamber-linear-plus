@@ -39,6 +39,7 @@ export type CoordinatorWorktreeDeps = {
 };
 
 const trimSlash = (value: string): string => value.replace(/\/+$/, '');
+const branchKey = (value: string): string => value.trim().replace(/^refs\/heads\//i, '').toLowerCase();
 
 /** The plan or build source only when it already runs in the parent worktree, not the main checkout. */
 export const sourceForWorktree = (source: BuildSource | null | undefined, directory: string | null | undefined): BuildSource | null =>
@@ -94,12 +95,20 @@ export const coordinatorParentWorktree = async (
     if (existing?.startsWith('/')) {
       return { ready: true, directory: trimSlash(existing), projectId: project.id, branch };
     }
-  }
-  // A plan session that already runs in a worktree of this project is enough, even if the host did not list it.
-  if (source?.inWorktree && source.directory.startsWith('/')) {
-    const sourceProject = await actual.projectForDirectory(source.directory).catch(() => null);
-    if (sourceProject?.id === project.id) {
-      return { ready: true, directory: trimSlash(source.directory), projectId: project.id, branch };
+    // A plan session that already runs in the parent issue's worktree counts, even if the host did not list it.
+    // A worktree of another issue in the same project must not be taken for the parent's, or the run lands there.
+    if (source?.inWorktree && source.directory.startsWith('/')) {
+      const sourceDirectory = trimSlash(source.directory);
+      const listed = worktrees.find((worktree) => trimSlash(worktree.directory) === sourceDirectory);
+      const sourceOnBranch = listed
+        ? listed.status === 'ready' && branchKey(listed.branch) === branchKey(branch)
+        : branchKey(sourceDirectory.split('/').filter(Boolean).pop() ?? '') === branchKey(branch);
+      if (sourceOnBranch) {
+        const sourceProject = await actual.projectForDirectory(sourceDirectory).catch(() => null);
+        if (sourceProject?.id === project.id) {
+          return { ready: true, directory: sourceDirectory, projectId: project.id, branch };
+        }
+      }
     }
   }
   if (!branch) {

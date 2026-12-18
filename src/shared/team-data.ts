@@ -7,6 +7,8 @@ import { TEAM_CYCLES, TEAM_PEOPLE, USERS, WORKSPACE_LABELS } from './queries.ts'
 import type { CycleSummary, Label, TeamCyclesResult, TeamPeopleResult, User, UsersResult, WorkspaceLabelsResult } from './types.ts';
 
 export type TeamPeople = { members: User[]; labels: Label[] };
+/** A label with the team that owns it, or null for a workspace label every team can use. */
+export type ScopedLabel = Label & { teamId: string | null };
 
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name);
 
@@ -23,6 +25,19 @@ export const useTeamPeople = (teamId: string | null) =>
     const seen = new Set<string>();
     const labels = [...team.labels.nodes, ...workspace].filter((l) => (seen.has(l.id) ? false : (seen.add(l.id), true))).sort(byName);
     return { members: team.members.nodes.filter((m) => m.active).sort(byName), labels };
+  });
+
+/** Labels any of the teams can take, each once, tagged with its owning team (null for workspace labels). */
+export const useTeamsLabels = (teamIds: string[]) =>
+  useQuery<ScopedLabel[]>(teamIds.length ? `picker-labels:${[...new Set(teamIds)].sort().join(',')}` : null, async () => {
+    const ids = [...new Set(teamIds)];
+    const [teams, workspace] = await Promise.all([Promise.all(ids.map(fetchTeamPeople)), fetchWorkspaceLabels()]);
+    const seen = new Set<string>();
+    const labels: ScopedLabel[] = [
+      ...teams.flatMap((team) => team.labels.nodes.map((label) => ({ ...label, teamId: team.id }))),
+      ...workspace.map((label) => ({ ...label, teamId: null })),
+    ];
+    return labels.filter((label) => (seen.has(label.id) ? false : (seen.add(label.id), true))).sort(byName);
   });
 
 /** Active members of any of the teams, each once, by name. */

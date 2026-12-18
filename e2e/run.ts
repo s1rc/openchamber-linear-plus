@@ -702,6 +702,32 @@ const tests: Test[] = [
       const beforeCycle = calls.length;
       await cycle.click();
       await until(async () => calls.slice(beforeCycle).some((call) => call.hit && call.key.includes('"id":"i-eng-11"') && call.key.includes('"cycleId":"c-43"')), 'the eligible issue changes cycle');
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-12' }).first().click();
+      await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: '⌘ Actions' }).click();
+      const labelBefore = calls.length;
+      await palette.locator('[data-command-item="labels"]').click();
+      await palette.locator('[data-command-key="all:label:l-ux"]').click();
+      await until(async () => {
+        const writes = calls.slice(labelBefore).filter((call) => call.key.includes('mutation IssueUpdate') && call.key.includes('"addedLabelIds":["l-ux"]') && call.hit);
+        return writes.some((call) => call.key.includes('"id":"i-eng-11"')) && writes.some((call) => call.key.includes('"id":"i-eng-12"'));
+      }, 'one label choice updates both selected issues');
+      await palette.getByRole('button', { name: 'Done' }).click();
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+      await ctx.frame.getByRole('checkbox', { name: 'Select MOB-5' }).first().click();
+      await ctx.frame.locator('.lin-bulk-bar').getByRole('button', { name: '⌘ Actions' }).click();
+      const mixedBefore = calls.length;
+      await palette.locator('[data-command-item="labels"]').click();
+      expect(await palette.locator('.lin-command-group').count() === 1, 'labels are one group even for a mixed-team selection');
+      await palette.locator('[data-command-key="all:label:l-security"]').click();
+      await until(async () => {
+        const writes = calls.slice(mixedBefore).filter((call) => call.key.includes('mutation IssueCreate') || (call.key.includes('mutation IssueUpdate') && call.key.includes('"addedLabelIds":["l-security"]') && call.hit));
+        return writes.some((call) => call.key.includes('"id":"i-eng-11"')) && writes.some((call) => call.key.includes('"id":"i-mob-5"'));
+      }, 'a workspace label reaches every selected issue across teams');
+      const teamBefore = calls.length;
+      await palette.locator('[data-command-key="all:label:l-mob-ios"]').click();
+      await until(async () => calls.slice(teamBefore).some((call) => call.hit && call.key.includes('"id":"i-mob-5"') && call.key.includes('"addedLabelIds":["l-mob-ios"]')), 'a team label reaches the selected issue in that team');
+      expect(!calls.slice(teamBefore).some((call) => call.key.includes('"id":"i-eng-11"')), 'a team label does not touch another team\'s issue');
       await ctx.page.context().close();
     },
   },

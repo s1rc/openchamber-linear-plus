@@ -2,6 +2,13 @@
 
 What changed in each Linear+ release. The newest is first. The release workflow uses a version's section as the notes of its GitHub release.
 
+## 1.4.5 (2026-12-17)
+
+### Fixed
+
+- Bulk label changes render as one group across teams. A workspace label updates every selected issue, and a team-owned label updates the selected issues in that team.
+- Coordinator parent worktree lookup ignores plan sessions in another issue's worktree, so a missing parent worktree is created on the parent issue's own branch instead of adopting a sibling issue's worktree.
+
 ## 1.4.4 (2026-12-16)
 
 ### Fixed

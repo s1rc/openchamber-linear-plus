@@ -70,6 +70,34 @@ describe('coordinator parent worktree', () => {
     expect(state).toMatchObject({ ready: true, directory: worktree, projectId: 'p-argo' });
   });
 
+  test('a plan session in another issue\'s worktree does not become the parent worktree', async () => {
+    const usWorktree = '/Users/Matt/.local/share/opencode/worktree/abc/inf-4325-adopt-influencer-production-us-east-1-in-argo';
+    const auParent = {
+      ...parent,
+      id: 'i-4326',
+      identifier: 'INF-4326',
+      title: 'Adopt Influencer production ap-southeast-2 and validate release controls',
+      url: 'https://linear.app/teamworks/issue/INF-4326/adopt-influencer-production-ap-southeast-2-and-validate-release',
+      branchName: 'inf-4326-adopt-influencer-production-ap-southeast-2-and',
+    };
+    const auWorktree = '/Users/Matt/.local/share/opencode/worktree/abc/inf-4326-adopt-influencer-production-ap-southeast-2-and';
+    const listed = deps({
+      listWorktrees: async () => [{ branch: parent.branchName, directory: usWorktree, status: 'ready' }],
+      startSession: async (input) => {
+        expect(input).toMatchObject({ worktree: { kind: 'new', name: auParent.branchName } });
+        return { sessionId: 'ses_au', directory: auWorktree, worktree: { directory: auWorktree } };
+      },
+    });
+    const sourceInUs = source({ directory: usWorktree, inWorktree: true });
+    expect(await coordinatorParentWorktree(auParent, repo, sourceInUs, listed.actual)).toMatchObject({ ready: false, directory: null, branch: auParent.branchName });
+    expect(await createCoordinatorParentWorktree(auParent, repo, sourceInUs, listed.actual)).toMatchObject({ ready: true, directory: auWorktree, created: true });
+    const unlisted = deps({
+      listWorktrees: async () => [],
+      startSession: async () => ({ sessionId: 'ses_au', directory: auWorktree, worktree: { directory: auWorktree } }),
+    });
+    expect(await coordinatorParentWorktree(auParent, repo, sourceInUs, unlisted.actual)).toMatchObject({ ready: false, directory: null });
+  });
+
   test('a source only belongs to the worktree it runs in', () => {
     expect(sourceForWorktree(source(), worktree)).toBeNull();
     expect(sourceForWorktree(source(), repo)).not.toBeNull();

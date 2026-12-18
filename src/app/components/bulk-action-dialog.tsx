@@ -11,8 +11,8 @@ import { acceptStateOf, estimateScale, type Change } from '../../shared/moves.ts
 import { gql } from '../../shared/linear.ts';
 import { CUSTOMERS, ISSUE_RELEASES } from '../../shared/queries.ts';
 import { useProjectMilestones, useTeamProjects } from '../../shared/projects.ts';
-import { useOpenCycles, useTeamPeople, useTeamsPeople } from '../../shared/team-data.ts';
-import type { CustomersResult, IssueReleasesResult, IssueRow, Label, Team } from '../../shared/types.ts';
+import { useOpenCycles, useTeamPeople, useTeamsLabels, useTeamsPeople, type ScopedLabel } from '../../shared/team-data.ts';
+import type { CustomersResult, IssueReleasesResult, IssueRow, Team } from '../../shared/types.ts';
 import { addCustomerRequest, deleteIssue, favoriteIssue, moveIssueToTeam, remindIssue, updateIssue } from '../../shared/writes.ts';
 import { useWorkspace } from '../../shared/workspace.ts';
 import { Banner, Button, Select, TextField } from '../../shared/kit.tsx';
@@ -103,14 +103,15 @@ const PropertyGroup = ({ group, action, query, numeric, busy, activeKey, onHover
   activeKey: string | null;
   onHover: (key: string) => void;
   onChange: (group: Group, item: MenuItem, change: Change) => void;
-  onLabel: (group: Group, label: Label, checked: boolean) => void;
+  onLabel: (group: Group, label: ScopedLabel, checked: boolean) => void;
 }) => {
   const workspace = useWorkspace();
   const issue = group.issues[0]!;
   const teamId = issue.team.id;
   const team = workspace.data?.teamsById.get(teamId);
   const teamIds = [...new Set(group.issues.map((candidate) => candidate.team.id))];
-  const people = useTeamPeople(action === 'labels' ? teamId : null);
+  const people = useTeamPeople(action === 'labels' ? null : teamId);
+  const teamLabels = useTeamsLabels(action === 'labels' ? teamIds : []);
   const assignees = useTeamsPeople(action === 'assignee' ? teamIds : []);
   const projects = useTeamProjects(action === 'project' ? [teamId] : []);
   const milestones = useProjectMilestones(action === 'milestone' ? issue.project?.id ?? null : null);
@@ -122,7 +123,7 @@ const PropertyGroup = ({ group, action, query, numeric, busy, activeKey, onHover
     estimates: estimateScale(team),
     members,
     viewer: workspace.data?.viewer ?? null,
-    labels: people.data?.labels,
+    labels: action === 'labels' ? teamLabels.data : people.data?.labels,
     projects: projects.data,
     milestones: issue.project ? milestones.data : [],
     cycles: team?.cyclesEnabled ? cycles.data : [],
@@ -144,12 +145,14 @@ const PropertyGroup = ({ group, action, query, numeric, busy, activeKey, onHover
       {!parent?.loading && !items.length && <div class="lin-command-empty">{query ? 'No match' : 'Nothing to choose'}</div>}
       {items.map((item, index) => {
         const key = `${group.id}:${item.id}`;
-        const label = action === 'labels'
-          ? [...issue.labels.nodes, ...(people.data?.labels ?? [])].find((candidate) => candidate.id === item.id.slice('label:'.length))
-          : undefined;
+        const labelId = item.id.slice('label:'.length);
+        const knownLabel = action === 'labels' ? teamLabels.data?.find((candidate) => candidate.id === labelId) : undefined;
+        const ownLabel = action === 'labels' && !teamLabels.data ? issue.labels.nodes.find((candidate) => candidate.id === labelId) : undefined;
+        const label: ScopedLabel | undefined = knownLabel ?? (ownLabel ? { ...ownLabel, teamId } : undefined);
         const change = item.action?.kind === 'change' ? item.action.change : null;
+        const labelIssues = label ? group.issues.filter((candidate) => !label.teamId || candidate.team.id === label.teamId) : [];
         const checked = label
-          ? group.issues.every((candidate) => candidate.labels.nodes.some((current) => current.id === label.id))
+          ? labelIssues.length > 0 && labelIssues.every((candidate) => candidate.labels.nodes.some((current) => current.id === label.id))
           : change ? group.issues.every((candidate) => matchesChange(candidate, change)) : item.checked;
         const choose = () => {
           if (label) onLabel(group, label, checked === true);
@@ -259,8 +262,8 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
   const eligibleTeams = actionId === 'estimate'
     ? teams.filter((group) => estimateScale(group.team).length > 0)
     : actionId === 'cycle' ? teams.filter((group) => group.team?.cyclesEnabled) : teams;
-  // Assignee, priority and due date are not tied to a team's workflow: one choice covers every selected issue.
-  const groups = actionId === 'milestone' ? projects : actionId === 'priority' || actionId === 'due' || actionId === 'assignee'
+  // Assignee, priority, due date and labels are not tied to a team's workflow: one choice covers every selected issue.
+  const groups = actionId === 'milestone' ? projects : actionId === 'priority' || actionId === 'due' || actionId === 'assignee' || actionId === 'labels'
     ? [{ id: 'all', key: '', team: undefined, issues }]
     : eligibleTeams;
   const targetCount = groups.reduce((count, group) => count + group.issues.length, 0);
@@ -402,8 +405,10 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
     const targets = issues.filter((issue) => issue.team.id !== team.id);
     void operate(targets.map((issue) => ({ issue, run: () => moveIssueToTeam(issue, team.id, state.id) })), false, 'Moved');
   };
-  const chooseLabel = (group: Group, label: Label, checked: boolean) => {
-    void write(group.issues.map((issue) => ({ issue, change: labelsChange(issue, [label], checked ? 'remove' : 'add') })), true);
+  const chooseLabel = (group: Group, label: ScopedLabel, checked: boolean) => {
+    // A team-owned label only reaches the selected issues in that team; a workspace label reaches every selected issue.
+    const targets = group.issues.filter((issue) => !label.teamId || issue.team.id === label.teamId);
+    void write(targets.map((issue) => ({ issue, change: labelsChange(issue, [label], checked ? 'remove' : 'add') })), true);
   };
   const chooseRelease = (item: MenuItem) => {
     if (item.action?.kind !== 'change') return;
