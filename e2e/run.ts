@@ -126,7 +126,7 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
       const pane = ctx.frame.locator('.lin-pane');
       await pane.waitFor();
       await until(async () => (await pane.locator('.lin-issue-trail').innerText()).includes('This folder'), 'the pane says where the issue came from');
@@ -151,11 +151,94 @@ const tests: Test[] = [
     },
   },
   {
+    name: 'workflow-runs-usage',
+    run: async (browser) => {
+      const sessions = JSON.stringify([{
+        id: 'ses_plan', title: 'Plan: saved cards first', projectId: 'ocp1', directory: '/work/engineering-api-wt', agent: 'plan', parentId: null, createdAt: 1, updatedAt: 5, archivedAt: null,
+        worktree: { directory: '/work/engineering-api-wt', name: 'eng-13', branch: 'matt/eng-13-saved-cards', status: 'ready' }, activity: 'idle', outcome: null,
+        items: [{ id: 'linear-dashboard:ENG-13', data: { identifier: 'ENG-13', issueId: 'i-eng-13' } }], links: [],
+        context: { tokens: 42_000, limit: 100_000 }, tokens: { prompt: 1_000, output: 200, reasoning: 0, cacheRead: 0, cacheWrite: 0, cacheHitPercent: 50 },
+      }]);
+      const ctx = await open(browser, { page: 'blocks/index.html', block: 'LinearIssue', args: JSON.stringify({ id: 'ENG-13' }), projects: PROJECTS, sessions, workflows: '1' }, 720, 700);
+      await ctx.frame.locator('.lin-block-card button', { hasText: /^Build$/ }).click();
+      const panel = ctx.frame.locator('.lin-block-card .lin-build');
+      await panel.waitFor();
+      await until(async () => (await panel.innerText()).includes('Context 42% · 1.2k tokens'), 'the build panel shows the session context and token usage');
+      await until(async () => (await panel.innerText()).includes('Workflow runs'), 'and lists the session workflow runs');
+      const run = panel.locator('.lin-workflow-run').first();
+      expect((await run.innerText()).includes('Roll out fix') && (await run.innerText()).includes('Running') && (await run.innerText()).includes('Verify') && (await run.innerText()).includes('1/2 done'), 'the workflow run shows its name, state, current phase and agent progress');
+      await run.getByRole('button', { name: 'Open', exact: true }).click();
+      await until(async () => (await ctx.log()).some((m) => m.type === 'workflow-run-open' && m.payload?.runId === 'run-1'), 'Open asks OpenChamber to open the workflow run');
+      await ctx.page.context().close();
+    },
+  },
+  {
+    name: 'model-picker',
+    run: async (browser) => {
+      const picked = { providerID: 'fireworks-ai', modelID: 'accounts/fireworks/models/deepseek-v4p1-flash-1214-priority' };
+      const ctx = await open(browser, {
+        page: 'panel/index.html', surface: 'panel',
+        storage: JSON.stringify({ 'pref:agents': { planModel: 'anthropic/claude-opus-4-5', planEffort: 'high' } }),
+        modelPicker: '1', pickedModel: JSON.stringify(picked),
+      }, 1100, 900);
+      await ctx.frame.locator('.lin-header button', { hasText: 'Settings' }).click();
+      const section = ctx.frame.locator('.sui-section').filter({ has: ctx.frame.locator('.sui-section-title', { hasText: 'Start plan' }) }).first();
+      await section.waitFor();
+      const current = section.locator('.lin-model-current-value').first();
+      await until(async () => (await current.innerText()) === 'Claude Opus 4.5', 'Settings shows the current model label without a model dropdown');
+      const aligned = await section.evaluate((root) => {
+        const selects = Array.from(root.querySelectorAll('.oc-sdk-select'));
+        const agent = selects.find((el) => el.textContent?.includes('Plan agent'))?.querySelector('.oc-sdk-trigger')?.getBoundingClientRect();
+        const effortControl = selects.find((el) => el.textContent?.includes('Plan effort'))?.querySelector('.oc-sdk-trigger')?.getBoundingClientRect();
+        const choose = Array.from(root.querySelectorAll('button')).find((el) => el.textContent?.includes('Choose in OpenChamber'))?.getBoundingClientRect();
+        const value = root.querySelector('.lin-model-current-value')?.getBoundingClientRect();
+        return [agent, choose, value, effortControl].every((box) => box && Math.abs((box.y + box.height / 2) - (agent!.y + agent!.height / 2)) < 2);
+      });
+      expect(aligned, 'the agent, model and effort controls share one vertical center');
+      const choose = section.getByRole('button', { name: 'Choose in OpenChamber', exact: true }).first();
+      await choose.waitFor();
+      await choose.click();
+      const wanted = `${picked.providerID}/${picked.modelID}`;
+      await until(async () => (await ctx.log()).some((m) => m.type === 'storage' && m.payload?.op === 'set' && m.payload?.key === 'pref:agents' && m.payload?.value?.planModel === wanted), 'the OpenChamber model picker saves the chosen model, even one the local catalogue lacks');
+      await until(async () => (await current.innerText()) === wanted, 'Settings shows the newly chosen model');
+      const asked = (await ctx.log()).find((m) => m.type === 'pick-model');
+      expect(asked?.payload?.current?.providerID === 'anthropic' && asked?.payload?.current?.modelID === 'claude-opus-4-5', 'the picker opens on the current model');
+      const effort = section.locator('.oc-sdk-select', { hasText: 'Plan effort' }).first();
+      await until(async () => (await effort.locator('.oc-sdk-trigger').innerText()).includes('High'), 'Settings shows the current effort level');
+      await effort.locator('.oc-sdk-trigger').click();
+      await ctx.frame.locator('[role="option"]', { hasText: /^Max$/ }).click();
+      await until(async () => (await ctx.log()).some((m) => m.type === 'storage' && m.payload?.op === 'set' && m.payload?.key === 'pref:agents' && m.payload?.value?.planEffort === 'max'), 'choosing an effort level saves it for every folder');
+      await ctx.page.context().close();
+    },
+  },
+  {
+    name: 'subissue-menu',
+    run: async (browser) => {
+      const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
+      await navItem(ctx, 'Issues').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
+      const pane = ctx.frame.locator('.lin-pane');
+      await pane.locator('.lin-issue-bar').waitFor();
+      const child = pane.locator('.lin-subissues-list [data-issue="ENG-12"]');
+      await child.waitFor();
+      await child.click({ button: 'right' });
+      const menu = ctx.frame.locator('.lin-menu[aria-label="ENG-12 actions"]');
+      await menu.waitFor();
+      const sub = ctx.frame.locator('.lin-menu--sub');
+      await menu.locator('[data-menu-item="status"]').hover();
+      const before = calls.length;
+      await sub.locator('[data-menu-item="status:t-eng-review"]').click();
+      await until(async () => calls.slice(before).some((c) => c.key.includes('mutation IssueUpdate') && c.key.includes('"id":"i-eng-12"') && c.key.includes('"stateId":"t-eng-review"') && c.hit), 'right clicking a sub-issue changes that sub-issue');
+      expect(!calls.slice(before).some((c) => c.key.includes('mutation IssueUpdate') && c.key.includes('"id":"i-eng-11"')), 'and never the parent issue');
+      await ctx.page.context().close();
+    },
+  },
+  {
     name: 'issue-relations',
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      const row = ctx.frame.locator('[data-issue="ENG-11"]');
+      const row = ctx.frame.locator('[data-issue="ENG-11"]').first();
       await row.waitFor();
       expect(await row.locator('.lin-meta-blocked').innerText() === '1', 'the list counts only the unfinished prerequisite');
       expect(await row.locator('.lin-meta-blocking').innerText() === '1', 'and only the unfinished dependent');
@@ -203,7 +286,7 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
       const pane = ctx.frame.locator('.lin-pane');
       const body = pane.locator('.lin-issue-body');
       await body.locator('.lin-subissues').waitFor();
@@ -251,12 +334,13 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page', files: FILES, projects: PROJECTS });
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
       const planning = ctx.frame.locator('.lin-pane .lin-planning');
       await planning.waitFor();
       expect((await planning.innerText()).includes('Not planned'), 'an issue with no plan reads Not planned');
       expect(await planning.locator('.lin-planning-brand svg').count() === 1, 'the Linear+ pill uses the extension glyph');
       expect((await planning.innerText()).includes('Repository choices stay local until you write to Linear.'), 'the caption distinguishes OpenChamber planning from Linear data');
+      await planning.locator('.lin-planning-details summary').click();
       expect((await planning.innerText()).includes('Related Linear plans'), 'related documents are named as Linear plans');
       const direct = planning.locator('.lin-planning-repo', { hasText: 'gitlab.com/acme/checkout' });
       await direct.waitFor();
@@ -267,9 +351,7 @@ const tests: Test[] = [
       expect((await planning.innerText()).includes('Downstream dependent'), 'and its relationship is explicit');
       await direct.getByRole('button', { name: 'Remove', exact: true }).click();
       await until(async () => await direct.count() === 0, 'Remove takes a repository out of the scope');
-      expect(await planning.locator('.lin-planning-possible').getAttribute('open') === null, 'with no confirmed links the possible repository list is collapsed');
-      await planning.locator('.lin-planning-possible summary').click();
-      await planning.locator('.lin-planning-repo', { hasText: 'gitlab.com/acme/argo' }).waitFor();
+      await possible.waitFor();
       await possible.getByRole('button', { name: 'Confirm', exact: true }).click();
       await until(async () => (await possible.innerText()).includes('Confirmed'), 'Confirm marks the possible repository confirmed');
       await until(async () => (await ctx.log()).some((m) => m.type === 'storage' && m.payload?.key === 'scope:ENG-11' && m.payload?.value?.confirmed?.includes('gitlab.com/acme/argo')), 'the confirmation is stored locally');
@@ -288,11 +370,15 @@ const tests: Test[] = [
       }, 'the child planning check finishes');
       expect((await coordinated.innerText()).includes('Plan needed in the target repository.'), 'a child without a local plan is blocked before anything starts');
       expect((await coordinated.innerText()).includes('ENG-12'), 'the parent lists its open child');
-      expect(await coordinated.getByRole('button', { name: 'Start 0 Builds', exact: true }).isDisabled(), 'no coordinated build starts without a local plan');
-      await coordinated.getByRole('button', { name: 'Prepare 1 Worktree', exact: true }).click();
+      expect(await coordinated.getByRole('button', { name: 'Build children', exact: true }).isDisabled(), 'no coordinated build starts without a local plan');
+      const gate = coordinated.getByRole('switch', { name: 'Start despite unresolved blockers' });
+      await gate.waitFor();
+      await gate.click();
+      await until(async () => await gate.getAttribute('aria-checked') === 'true', 'an unresolved blocker needs an explicit override');
+      await coordinated.getByRole('button', { name: 'Create 2 worktrees', exact: true }).click();
       await until(async () => (await coordinated.innerText()).includes('Worktree ready in engineering-api'), 'the child worktree is prepared in its registered project');
       expect((await ctx.log()).some((m) => m.type === 'start-session' && m.payload?.projectId === 'ocp1' && m.payload?.worktree?.name === 'matt/eng-12-add-idempotency-keys-to-the-pa'), 'worktree setup uses the child branch and project without opening a session');
-      await coordinated.getByRole('button', { name: 'Start 1 Local Plan', exact: true }).click();
+      await coordinated.getByRole('button', { name: 'Start plan for ENG-12', exact: true }).click();
       await until(async () => (await coordinated.innerText()).includes('Local plan started.'), 'the prepared worktree starts a local plan');
       expect(calls.some((c) => c.key.startsWith('POST /plan ') && c.hit), 'the local plan starts through the service');
       await coordinated.getByRole('button', { name: 'Close', exact: true }).click();
@@ -317,10 +403,10 @@ const tests: Test[] = [
       }]);
       const cross = await open(browser, { page: 'panel/index.html', surface: 'page', projects: crossProjects, sessions: crossSessions });
       await navItem(cross, 'Issues').click();
-      await cross.frame.locator('[data-issue="ENG-11"]').click();
+      await cross.frame.locator('[data-issue="ENG-11"]').first().click();
       const ready = cross.frame.locator('.lin-pane .lin-planning');
       await until(async () => (await ready.innerText()).includes('Plan ready'), 'a plan linked in another registered project is found');
-      expect(await ready.getByRole('button', { name: 'Revise Plan', exact: true }).count() === 1, 'the other project offers Revise Plan');
+      expect(await ready.getByRole('button', { name: 'Revise Plans', exact: true }).count() === 1, 'the other project offers Revise Plans');
       await cross.page.context().close();
     },
   },
@@ -348,12 +434,12 @@ const tests: Test[] = [
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'panel' }, 360, 800);
       await ctx.frame.locator('.lin-header .oc-sdk-trigger').click();
       await ctx.frame.locator('[role="option"]', { hasText: 'Issues' }).first().click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
       await ctx.frame.locator('.lin-issue-view').waitFor();
       expect(await ctx.frame.locator('.lin-body > .lin-content[hidden]').count() === 1, 'on the rail the issue replaces the view');
       expect(await ctx.frame.locator('.lin-issue-trail').count() === 1, 'and says where it came from');
       await ctx.frame.locator('.lin-issue-bar button', { hasText: 'Back' }).click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').waitFor();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().waitFor();
       expect(await ctx.frame.locator('.lin-issue-view').count() === 0, 'Back returns to the list');
       await ctx.page.context().close();
     },
@@ -497,7 +583,7 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
       await ctx.frame.locator('.lin-issue-bar .lin-icon-btn[aria-label^="Copy ID"]').click();
       await ctx.page.waitForTimeout(300);
       const copied = (await ctx.log()).find((m) => m.type === 'clipboard-write');
@@ -522,28 +608,160 @@ const tests: Test[] = [
     run: async (browser) => {
       const before = calls.length;
       const ctx = await open(browser, { page: 'status/index.html', surface: 'status', fx: 'plan-extras' }, 360, 700);
-      await ctx.frame.locator('[data-review-extras="ses_plan16"] button', { hasText: 'Review Work Items' }).click();
+      const row = ctx.frame.locator('[data-handoff="ses_plan16:ENG-16"]');
+      await row.waitFor();
+      expect(await ctx.frame.locator('[data-review-extras]').count() === 0, 'Work Status has no second Review Work Items row beside the plan');
+      await row.locator('button', { hasText: 'Write Plan' }).click();
       const review = ctx.frame.locator('.lin-modal');
       await review.waitFor();
+      await until(async () => (await review.textContent())?.includes('Writing ENG-16\'s plan also sets its estimate and creates the work items below.'), 'Write Plan opens the review and says what the confirm will do');
       await until(async () => (await review.textContent())?.includes('Child of the planned issue'), 'the review mounts the child relationship');
       expect(await review.locator('input[placeholder="gitlab.com/group/repository"]').inputValue() === 'gitlab.com/acme/checkout', 'and the target repository');
-      await review.getByRole('button', { name: 'Create 1 Work Item', exact: true }).click();
+      const priority = review.locator('.oc-sdk-trigger', { hasText: 'Low' });
+      await priority.waitFor();
+      await priority.click();
+      await ctx.frame.locator('[role="option"]', { hasText: 'High' }).click();
+      await until(async () => (await review.locator('.oc-sdk-trigger', { hasText: 'High' }).count()) === 1, 'the review asks for the new issues priority, starting from the parent\'s');
+      const milestone = review.locator('.oc-sdk-trigger', { hasText: 'No milestone' });
+      await milestone.waitFor();
+      await milestone.click();
+      await ctx.frame.locator('[role="option"]', { hasText: 'Idempotent payments' }).click();
+      await until(async () => (await review.locator('.oc-sdk-trigger', { hasText: 'Idempotent payments' }).count()) === 1, 'the review asks which project milestone the new issues go to');
+      await review.getByRole('button', { name: 'Write Plan Only', exact: true }).waitFor();
+      await review.getByRole('button', { name: 'Write Plan and Create 1 Work Item', exact: true }).click();
       let said: string[] = [];
       for (let i = 0; i < 40 && !said.some((t) => t.includes('ENG-40')); i += 1) {
         await ctx.page.waitForTimeout(250);
         said = await toasts(ctx);
       }
-      expect(said.some((t) => t === 'Plan for ENG-16: set the estimate of ENG-16 to M; created ENG-40 for ENG-16.'), `the reviewed plan writes its extras and says so (got ${said.join(' | ')})`);
+      expect(said.some((t) => t === 'Wrote the plan to ENG-16. Set the estimate of ENG-16 to M; created ENG-40 for ENG-16.'), `one confirm writes the plan and its extras and says so (got ${said.join(' | ')})`);
       const made = calls.slice(before).map((c) => c.key);
+      expect(made.some((k) => k.includes('mutation IssueUpdate') && k.includes('## Plan') && k.includes('Write down how refunds work')), 'it writes the plan into the description');
       expect(made.some((k) => k.includes('update-extras')), 'it saves the reviewed work items first');
       expect(made.some((k) => k.includes('claim-extras')), 'then claims the plan');
       expect(made.some((k) => k.includes('mutation IssueUpdate') && k.includes('"estimate":3')), 'it sets the estimate on the team scale');
       expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('Add refund screenshots')), 'it creates the split-out issue');
       expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('"stateId":"t-eng-backlog"')), 'and puts it in Backlog, not the team default or Triage');
+      expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('"projectId":"p-checkout"')), 'and in the parent issue project');
+      expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('"projectMilestoneId":"m2"')), 'and in the chosen milestone');
+      expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('"priority":2')), 'and at the chosen priority');
       expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('"parentId":"i-eng-16"')), 'and makes it a child, not a related issue');
       expect(!made.some((k) => k.includes('mutation IssueRelationCreate')), 'a child needs no extra related relation');
       expect(made.some((k) => k.includes('extras-done')), 'and reports it done');
       expect(made.filter((k) => k.includes('mutation IssueCreate')).length === 1, 'exactly once');
+      await ctx.page.context().close();
+
+      const onlyBefore = calls.length;
+      const only = await open(browser, { page: 'status/index.html', surface: 'status', fx: 'plan-extras' }, 360, 700);
+      const onlyRow = only.frame.locator('[data-handoff="ses_plan16:ENG-16"]');
+      await onlyRow.waitFor();
+      await onlyRow.locator('button', { hasText: 'Write Plan' }).click();
+      const onlyReview = only.frame.locator('.lin-modal');
+      await onlyReview.waitFor();
+      await onlyReview.getByRole('button', { name: 'Write Plan Only', exact: true }).click();
+      await until(async () => (await onlyRow.innerText()).includes('Plan Written'), 'Write Plan Only marks the plan written');
+      await until(async () => (await toasts(only)).includes('Added the plan to ENG-16 and set its estimate to M'), 'and says the plan and estimate were written');
+      const onlyMade = calls.slice(onlyBefore).map((c) => c.key);
+      expect(onlyMade.some((k) => k.includes('mutation IssueUpdate') && k.includes('## Plan')), 'Write Plan Only writes the plan text');
+      expect(onlyMade.some((k) => k.includes('mutation IssueUpdate') && k.includes('"estimate":3')), 'and sets the estimate');
+      expect(!onlyMade.some((k) => k.includes('update-extras') || k.includes('claim-extras') || k.includes('mutation IssueCreate')), 'and creates no work items');
+      await only.page.context().close();
+    },
+  },
+  {
+    name: 'plan-extras-block',
+    run: async (browser) => {
+      const sessions = JSON.stringify([{
+        id: 'ses_plan16', title: 'ENG-16 plan', projectId: 'ocp1', directory: '/work/engineering-api', agent: 'plan', parentId: null, createdAt: 1, updatedAt: 5, archivedAt: null,
+        worktree: { directory: '/work/engineering-api', name: 'eng-16', branch: 'matt/eng-16-refunds', status: 'ready' }, activity: 'idle', outcome: null,
+        items: [{ id: 'linear-dashboard:ENG-16', data: { identifier: 'ENG-16', issueId: 'i-eng-16' } }], links: [],
+      }]);
+      const ctx = await open(browser, { page: 'blocks/index.html', block: 'LinearIssue', args: JSON.stringify({ id: 'ENG-16' }), projects: PROJECTS, sessions, fx: 'plan-extras' }, 720, 700);
+      const write = ctx.frame.locator('.lin-block-card button', { hasText: /^Write Plan$/ });
+      await write.waitFor();
+      await ctx.frame.locator('.lin-block-card button', { hasText: /^Build$/ }).click();
+      const buildPanel = ctx.frame.locator('.lin-block-card .lin-build');
+      await buildPanel.waitFor();
+      await until(async () => (await buildPanel.innerText()).includes('Plan proposes 1 work item'), 'the build panel names the proposed work item');
+      const buildText = await buildPanel.innerText();
+      expect(buildText.includes('Child issue') && buildText.includes('Add refund screenshots'), 'it shows the child issue kind and title');
+      expect(buildText.includes('gitlab.com/acme/checkout'), 'and the target repository');
+      expect(buildText.includes('Starting the build opens their review first'), 'and says the review comes first');
+      await buildPanel.getByRole('button', { name: 'Review 1 Work Item and Build', exact: true }).waitFor();
+      await buildPanel.getByRole('button', { name: 'Cancel', exact: true }).click();
+      await until(async () => (await ctx.frame.locator('.lin-block-card .lin-build').count()) === 0, 'Cancel closes the build panel');
+      const before = calls.length;
+      await write.click();
+      const panel = ctx.frame.locator('.lin-work-items-inline');
+      await panel.waitFor();
+      expect(await ctx.frame.locator('.lin-modal').count() === 0, 'the chat block draws the review in the card, not as a modal in the block frame');
+      const boxes = await ctx.frame.locator('.lin-block-card').evaluate((card) => {
+        const buttons = [...card.querySelectorAll('button')];
+        const rect = (label: string) => {
+          const found = buttons.find((button) => button.textContent?.trim() === label);
+          if (!found) return null;
+          const box = found.getBoundingClientRect();
+          return { top: box.top, bottom: box.bottom };
+        };
+        const reviewBox = card.querySelector('.lin-work-items-inline')!.getBoundingClientRect();
+        return { build: rect('Build'), write: rect('Write Plan'), review: { top: reviewBox.top, bottom: reviewBox.bottom } };
+      });
+      expect(boxes.build && boxes.write && Math.abs(boxes.build.top - boxes.write.top) < 4, 'Build stays in the card button row beside Write Plan');
+      expect(boxes.review.top >= (boxes.build?.bottom ?? 0), 'the inline review opens below the whole button row');
+      await until(async () => (await panel.textContent())?.includes('Write Plan and Create 1 Work Item'), 'the card review confirms the plan and its work item together');
+      await panel.getByRole('button', { name: 'Write Plan and Create 1 Work Item', exact: true }).click();
+      let said: string[] = [];
+      for (let i = 0; i < 40 && !said.some((t) => t.includes('ENG-40')); i += 1) {
+        await ctx.page.waitForTimeout(250);
+        said = await toasts(ctx);
+      }
+      expect(said.some((t) => t === 'Wrote the plan to ENG-16. Set the estimate of ENG-16 to M; created ENG-40 for ENG-16.'), `the block confirm writes the plan and its extras (got ${said.join(' | ')})`);
+      const made = calls.slice(before).map((c) => c.key);
+      expect(made.some((k) => k.includes('mutation IssueUpdate') && k.includes('## Plan')), 'it writes the plan into the description');
+      expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('Add refund screenshots')), 'and creates the work item');
+      await ctx.page.context().close();
+    },
+  },
+  {
+    name: 'plan-extras-build',
+    run: async (browser) => {
+      const skipBefore = calls.length;
+      const skip = await open(browser, { page: 'status/index.html', surface: 'status', fx: 'plan-extras' }, 360, 700);
+      const skipRow = skip.frame.locator('[data-handoff="ses_plan16:ENG-16"]');
+      await skipRow.waitFor();
+      await skipRow.locator('button', { hasText: /^Start Build$/ }).click();
+      const skipReview = skip.frame.locator('.lin-modal');
+      await skipReview.waitFor();
+      await until(async () => (await skipReview.textContent())?.includes('Starting the build also sets its estimate and creates the work items below.'), 'Start Build opens the work item review and says what creating will do');
+      expect(await skipReview.getByRole('button', { name: 'Create 1 Work Item and Start Build', exact: true }).count() === 1, 'the review confirms creating the items and starting the build');
+      await skipReview.getByRole('button', { name: 'Start Build Without Creating', exact: true }).click();
+      await until(async () => (await toasts(skip)).some((t) => t.includes('Started a build for ENG-16')), 'Start Build Without Creating starts the build');
+      const skipMade = calls.slice(skipBefore).map((c) => c.key);
+      expect(skipMade.some((k) => k.includes('POST /handoff') && k.includes('"sessionId":"ses_plan16"')), 'it hands the plan to a build session');
+      expect(!skipMade.some((k) => k.includes('claim-extras') || k.includes('mutation IssueCreate')), 'and creates no work items');
+      await skip.page.context().close();
+
+      const before = calls.length;
+      const ctx = await open(browser, { page: 'status/index.html', surface: 'status', fx: 'plan-extras' }, 360, 700);
+      const row = ctx.frame.locator('[data-handoff="ses_plan16:ENG-16"]');
+      await row.waitFor();
+      await row.locator('button', { hasText: /^Start Build$/ }).click();
+      const review = ctx.frame.locator('.lin-modal');
+      await review.waitFor();
+      await review.locator('.oc-sdk-trigger', { hasText: 'Low' }).waitFor();
+      await review.locator('.oc-sdk-trigger', { hasText: 'No milestone' }).waitFor();
+      await review.getByRole('button', { name: 'Create 1 Work Item and Start Build', exact: true }).click();
+      await until(async () => {
+        const said = await toasts(ctx);
+        return said.some((t) => t.includes('ENG-40')) && said.some((t) => t.includes('Started a build for ENG-16'));
+      }, 'creating the reviewed work item starts the build');
+      const made = calls.slice(before).map((c) => c.key);
+      expect(made.some((k) => k.includes('update-extras')), 'it saves the reviewed work items first');
+      expect(made.some((k) => k.includes('claim-extras')), 'then claims the plan');
+      expect(made.some((k) => k.includes('mutation IssueUpdate') && k.includes('"estimate":3')), 'sets the estimate on the team scale');
+      expect(made.some((k) => k.includes('mutation IssueCreate') && k.includes('Add refund screenshots')), 'creates the split-out issue');
+      expect(made.filter((k) => k.includes('mutation IssueCreate')).length === 1, 'exactly once');
+      expect(made.some((k) => k.includes('POST /handoff') && k.includes('"sessionId":"ses_plan16"')), 'then starts the build from the same plan');
       await ctx.page.context().close();
     },
   },
@@ -552,7 +770,7 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
       const pane = ctx.frame.locator('.lin-pane');
       const body = pane.locator('.lin-description-body .lin-md');
       await body.waitFor();
@@ -581,7 +799,7 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' }, 1300, 1000, true);
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
       const pane = ctx.frame.locator('.lin-pane');
       const edit = pane.locator('.lin-description button', { hasText: 'Edit Description' });
       await edit.click();
@@ -646,10 +864,20 @@ const tests: Test[] = [
       await ctx.frame.locator('[data-issue="ENG-11"]').first().waitFor();
       await ctx.page.keyboard.press('Meta+k');
       expect(await ctx.frame.locator('.lin-command').count() === 0, 'Cmd+K does nothing without a selection');
-      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
-      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-12' }).first().click();
-      await ctx.page.keyboard.press('Meta+k');
       const palette = ctx.frame.locator('.lin-command');
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-11' }).first().click();
+      await until(async () => (await ctx.frame.locator('.lin-bulk-bar').innerText()).includes('1 selected'), 'the selection bar appears for the one selected issue');
+      await ctx.page.waitForTimeout(50);
+      await ctx.page.keyboard.press('Meta+k');
+      await palette.waitFor();
+      expect((await palette.locator('.lin-command-count').innerText()) === 'ENG-11 · Checkout times out when the cart has more than 50 items', 'one selected issue shows its key and name, not its count');
+      await ctx.page.waitForTimeout(50);
+      await ctx.page.keyboard.press('Escape');
+      await until(async () => (await palette.count()) === 0, 'Escape closes the single-issue palette');
+      await ctx.frame.getByRole('checkbox', { name: 'Select ENG-12' }).first().click();
+      await until(async () => (await ctx.frame.locator('.lin-bulk-bar').innerText()).includes('2 selected'), 'both selected issues are counted');
+      await ctx.page.waitForTimeout(50);
+      await ctx.page.keyboard.press('Meta+k');
       await palette.waitFor();
       expect((await palette.locator('.lin-command-count').innerText()) === '2 issues', 'the palette names the selection size');
       const labels = await palette.locator('.lin-menu-label').allInnerTexts();
@@ -751,6 +979,34 @@ const tests: Test[] = [
     },
   },
   {
+    name: 'issue-direct-commands',
+    run: async (browser) => {
+      const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
+      await navItem(ctx, 'Issues').click();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click();
+      const pane = ctx.frame.locator('.lin-pane');
+      await pane.locator('.lin-issue-bar').waitFor();
+      await ctx.page.keyboard.press('Meta+k');
+      const palette = ctx.frame.locator('.lin-command');
+      await palette.waitFor();
+      await ctx.page.waitForTimeout(50);
+      expect((await palette.locator('.lin-command-count').innerText()) === 'ENG-11 · Checkout times out when the cart has more than 50 items', 'Cmd+K in the issue view names the viewed issue');
+      expect((await palette.locator('.lin-menu-label').allInnerTexts()).includes('Assign to...'), 'and offers the issue commands');
+      await ctx.page.keyboard.press('Escape');
+      await until(async () => (await palette.count()) === 0, 'Escape closes the palette');
+      expect(await pane.locator('.lin-issue-bar').count() === 1, 'the issue view stays open');
+      await ctx.page.waitForTimeout(50);
+      await ctx.page.keyboard.press('Meta+s');
+      const review = palette.locator('[data-command-item="status:t-eng-review"]');
+      await review.waitFor();
+      const before = calls.length;
+      await review.click();
+      await until(async () => calls.slice(before).some((c) => c.key.includes('mutation IssueUpdate') && c.key.includes('"id":"i-eng-11"') && c.key.includes('"stateId":"t-eng-review"') && c.hit), 'Cmd+S changes the viewed issue status');
+      await until(async () => (await palette.count()) === 0, 'the palette closes after the change');
+      await ctx.page.context().close();
+    },
+  },
+  {
     name: 'bulk-extras',
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
@@ -810,11 +1066,11 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click({ button: 'right' });
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click({ button: 'right' });
       const menu = ctx.frame.locator('.lin-menu:not(.lin-menu--sub)');
       await menu.waitFor();
       const labels = await menu.locator('.lin-menu-label').allInnerTexts();
-      expect(['Status', 'Priority', 'Assignee', 'Due date', 'Labels', 'Project', 'Milestone', 'Estimate', 'Cycle', 'More properties', 'Create related', 'Mark as', 'Remove', 'Open', 'Copy', 'Convert to', 'Make a copy...', 'Open in', 'Favorite', 'Remind me', 'Delete...'].every((l, i) => labels[i] === l), `the menu lists Linear's actions (got ${labels.join(', ')})`);
+      expect(['Status', 'Priority', 'Assignee', 'Due date', 'Labels', 'Project', 'Milestone', 'Estimate', 'Cycle', 'More properties', 'Create related', 'Mark as', 'Remove', 'Open', 'Copy', 'Name worktree from issue', 'Convert to', 'Make a copy...', 'Open in', 'Favorite', 'Remind me', 'Delete...'].every((l, i) => labels[i] === l), `the menu lists Linear's actions (got ${labels.join(', ')})`);
       expect(await ctx.frame.locator('.lin-pane').count() === 0, 'a right click does not open the issue');
       await menu.locator('[data-menu-item="status"]').hover();
       const sub = ctx.frame.locator('.lin-menu--sub');
@@ -827,7 +1083,7 @@ const tests: Test[] = [
       await sub.locator('[data-menu-item="status:t-eng-review"]').click();
       await until(async () => calls.slice(before).some((c) => c.key.includes('mutation IssueUpdate') && c.key.includes('"stateId":"t-eng-review"') && c.hit), 'a status from the menu saves');
       expect(await menu.count() === 0, 'and the menu closes');
-      await ctx.frame.locator('[data-issue="ENG-11"]').click({ button: 'right' });
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click({ button: 'right' });
       await menu.locator('[data-menu-item="milestone"]').click();
       await sub.locator('[data-menu-item="milestone:m2"]').waitFor();
       expect(await sub.locator('[data-menu-item="milestone:none"]').getAttribute('aria-checked') === 'true', 'No milestone is ticked before one is assigned');
@@ -847,7 +1103,7 @@ const tests: Test[] = [
       // The same property keys work on the keyboard cursor, then on a hovered row instead.
       await ctx.frame.locator('.lin-toolbar').first().hover();
       await ctx.page.keyboard.press('ArrowDown');
-      const cursorId = await ctx.frame.locator('[data-cursor="true"]').getAttribute('data-issue');
+      const cursorId = await ctx.frame.locator('[data-cursor="true"]').first().getAttribute('data-issue');
       await ctx.page.keyboard.press('l');
       await ctx.frame.locator('.lin-menu--sub[aria-label="Labels"]').waitFor();
       const cursorMenuLabel = await menu.getAttribute('aria-label');
@@ -856,7 +1112,7 @@ const tests: Test[] = [
       await until(async () => (await sub.count()) === 0 && (await menu.count()) === 1, 'Escape leaves the shortcut menu');
       await ctx.page.keyboard.press('Escape');
       await until(async () => (await menu.count()) === 0, 'and closes it');
-      await ctx.frame.locator('[data-issue="ENG-11"]').hover();
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().hover();
       await ctx.page.keyboard.press('s');
       await ctx.frame.locator('.lin-menu--sub[aria-label="Status"]').waitFor();
       expect(await menu.getAttribute('aria-label') === 'ENG-11 actions', 'S opens Status for the hovered issue, not the keyboard cursor');
@@ -868,7 +1124,7 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' }, 1000, 600);
       await navItem(ctx, 'Issues').click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click({ button: 'right' });
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click({ button: 'right' });
       const menu = ctx.frame.locator('.lin-menu:not(.lin-menu--sub)');
       const anchor = menu.locator('[data-menu-item="convert"]');
       await anchor.scrollIntoViewIfNeeded();
@@ -892,7 +1148,7 @@ const tests: Test[] = [
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'panel' }, 360, 800);
       await ctx.frame.locator('.lin-header .oc-sdk-trigger').click();
       await ctx.frame.locator('[role="option"]', { hasText: 'Issues' }).first().click();
-      await ctx.frame.locator('[data-issue="ENG-11"]').click({ button: 'right' });
+      await ctx.frame.locator('[data-issue="ENG-11"]').first().click({ button: 'right' });
       const menu = ctx.frame.locator('.lin-menu');
       await menu.waitFor();
       const box = await menu.boundingBox();
@@ -912,7 +1168,7 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      const row = ctx.frame.locator('[data-issue="ENG-11"]');
+      const row = ctx.frame.locator('[data-issue="ENG-11"]').first();
       const menu = ctx.frame.locator('.lin-menu:not(.lin-menu--sub)');
       const sub = ctx.frame.locator('.lin-menu--sub');
       const modal = ctx.frame.locator('.lin-modal');
@@ -991,17 +1247,39 @@ const tests: Test[] = [
     run: async (browser) => {
       const ctx = await open(browser, { page: 'panel/index.html', surface: 'page' });
       await navItem(ctx, 'Issues').click();
-      const row = ctx.frame.locator('[data-issue="ENG-11"]');
+      const row = ctx.frame.locator('[data-issue="ENG-11"]').first();
       const menu = ctx.frame.locator('.lin-menu:not(.lin-menu--sub)');
       const sub = ctx.frame.locator('.lin-menu--sub');
       const modal = ctx.frame.locator('.lin-modal');
 
       await row.click({ button: 'right' });
       await menu.locator('[data-menu-item="mark-as"]').hover();
+      await sub.locator('[data-menu-item="mark-as:parent-of"]').waitFor();
+      expect((await sub.locator('.lin-menu-label').allInnerTexts()).slice(0, 2).join(',') === 'Parent of...,Sub-issue of...', 'Mark as starts with Parent of and Sub-issue of');
+      await sub.locator('[data-menu-item="mark-as:subissue-of"]').click();
+      await modal.getByText('Related issues', { exact: true }).waitFor();
+      await modal.locator('[data-issue="ENG-14"]').waitFor();
+      expect(await modal.locator('[data-issue="ENG-12"]').count() === 1 && await modal.locator('[data-issue="ENG-13"]').count() === 1, 'Related issues lists the target issue sub-issue and related issues');
+      expect(await modal.getByText('Recent', { exact: true }).count() === 1 && await modal.locator('[data-issue="ENG-15"]').count() === 1, 'and Recent lists recent issues');
+      let before = calls.length;
+      await modal.locator('[data-issue="ENG-14"]').click();
+      await until(async () => calls.slice(before).some((c) => c.key.includes('mutation IssueUpdate') && c.key.includes('"id":"i-eng-11"') && c.key.includes('"parentId":"i-eng-14"') && c.hit), 'Mark as Sub-issue of sets the chosen related issue as the parent');
+
+      await row.click({ button: 'right' });
+      await menu.locator('[data-menu-item="mark-as"]').hover();
+      await sub.locator('[data-menu-item="mark-as:parent-of"]').click();
+      await modal.getByText('Recent', { exact: true }).waitFor();
+      await modal.locator('[data-issue="ENG-15"]').waitFor();
+      before = calls.length;
+      await modal.locator('[data-issue="ENG-15"]').click();
+      await until(async () => calls.slice(before).some((c) => c.key.includes('mutation IssueUpdate') && c.key.includes('"id":"i-eng-15"') && c.key.includes('"parentId":"i-eng-11"') && c.hit), 'Mark as Parent of makes a chosen recent issue a sub-issue');
+
+      await row.click({ button: 'right' });
+      await menu.locator('[data-menu-item="mark-as"]').hover();
       await sub.locator('[data-menu-item="mark-as:related"]').click();
       await modal.locator('input').fill('retry');
       await modal.locator('[data-issue="ENG-14"]').waitFor();
-      let before = calls.length;
+      before = calls.length;
       await modal.locator('[data-issue="ENG-14"]').click();
       await until(async () => calls.slice(before).some((c) => c.key.includes('mutation IssueRelationCreate') && c.key.includes('i-eng-14') && c.hit), 'Mark as related links the chosen issue');
 
@@ -1191,7 +1469,7 @@ const tests: Test[] = [
       await card.page.context().close();
 
       const list = await open(browser, { page: 'blocks/index.html', block: 'LinearIssueList', args: JSON.stringify({ title: 'Checkout work', ids: 'ENG-11 ENG-12' }) }, 720, 700);
-      await list.frame.locator('[data-issue="ENG-11"]').click({ button: 'right' });
+      await list.frame.locator('[data-issue="ENG-11"]').first().click({ button: 'right' });
       const listMenu = list.frame.locator('.lin-menu[aria-label="ENG-11 actions"]');
       await listMenu.locator('[data-menu-item="project"]').click();
       const current = list.frame.locator('.lin-menu--sub [data-menu-item="project:p-checkout"]');

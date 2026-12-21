@@ -25,6 +25,8 @@ export type BuildOptions = {
   lastState?: string | null;
   /** `provider/model` for this build only, instead of the one in Settings. */
   model?: string;
+  /** Effort level for this build only, instead of the one in Settings. */
+  variant?: string;
   /** The exact plan message chosen in the session, instead of its latest plan-like reply. */
   planText?: string;
 };
@@ -32,6 +34,10 @@ export type BuildOptions = {
 export type BuildOutcome = { sessionId: string; target: WorkflowState | null; moved: boolean; moveError: string | null; posted: boolean; postedDocument: boolean };
 
 export type WritePlanOutcome = { document: DocumentSummary | null };
+
+/** What the toast says after the plan text reached the issue's description. */
+export const planAddedToast = (identifier: string, written: WritePlanOutcome): string =>
+  written.document ? `Added a concise plan to ${identifier}, with the full plan in a linked document` : `Added the plan to ${identifier}`;
 
 /**
  * Writes the plan into the issue's description as its last section, replacing one written before. A plan over 6,500
@@ -84,7 +90,7 @@ export const startBuildFor = async (issue: IssueDetail, source: BuildSource, opt
   // A failure is recorded for Retry in Work Status and does not stop the build.
   const extras = await fetchSessionExtras(source.sessionId).catch(() => null);
   if (extras && extras.extras.issues.length === 0 && (extras.state === 'pending' || extras.state === 'claimed')) await applyPlanExtras(extras, viewerIdNow()).catch(() => null);
-  const started = await requestBuild({ source, identifier: issue.identifier, issueTitle: issue.title, force: options.force, ...(options.model ? { model: options.model } : {}), ...(planText ? { planText } : {}) });
+  const started = await requestBuild({ source, identifier: issue.identifier, issueTitle: issue.title, force: options.force, ...(options.model ? { model: options.model } : {}), ...(options.variant ? { variant: options.variant } : {}), ...(planText ? { planText } : {}) });
   const target = options.state ?? buildStateOf(issue, issue.team.states.nodes, options.lastState);
   let moved = false;
   let moveError: string | null = null;

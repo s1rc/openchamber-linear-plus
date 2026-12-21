@@ -6,13 +6,14 @@ import { useEffect, useState } from 'preact/hooks';
 import { invalidate, put, useQuery } from '../../shared/cache.ts';
 import { fetchChoices } from '../../shared/choices.ts';
 import type { Choice, Choices } from '../../shared/choices-rules.ts';
-import { DEFAULT_ID, withSaved } from '../../shared/choices-rules.ts';
+import { DEFAULT_ID, effortLabel, withSaved } from '../../shared/choices-rules.ts';
 import { DraftRow } from '../../shared/draft-row.tsx';
 import { fetchDrafts } from '../../shared/drafts.ts';
 import { rowKey } from '../../shared/handoff-rules.ts';
 import { host } from '../../shared/host.ts';
 import { Banner, Button, Select, Spinner, Switch, TextField } from '../../shared/kit.tsx';
 import { finishChoice, folderFinish, savedAllFolderReviewers } from '../../shared/folder-settings.ts';
+import { EffortSelect, ModelChoice, PickModelButton } from '../../shared/model-pick.tsx';
 import { getAgentDefaults, getLeadMode, setAgentDefaults, setLeadMode, type AgentDefaults, type FinishComments, type ReviewMode } from '../../shared/storage.ts';
 import type { DetectionState } from '../../shared/use-detection.ts';
 
@@ -33,26 +34,32 @@ const COPY = {
   plan: { agent: 'Plan agent', model: 'Plan model', agentDefault: 'Plan (default)', example: 'plan' },
   build: { agent: 'Build agent', model: 'Build model', agentDefault: 'Build (default)', example: 'build' },
 } as const;
-const keys = (role: Role) => (role === 'plan' ? ({ agent: 'planAgent', model: 'planModel' } as const) : ({ agent: 'buildAgent', model: 'buildModel' } as const));
+const keys = (role: Role) => (role === 'plan'
+  ? ({ agent: 'planAgent', model: 'planModel', effort: 'planEffort' } as const)
+  : ({ agent: 'buildAgent', model: 'buildModel', effort: 'buildEffort' } as const));
 
-/** One agent and model pair: the one for every folder, or this folder's. */
+/** One agent, model and effort set: the one for every folder, or this folder's. */
 type Pair = {
   agent: string;
   model: string;
-  save: (agent: string, model: string) => Promise<boolean>;
+  effort: string;
+  save: (agent: string, model: string, effort: string) => Promise<boolean>;
   disabled: boolean;
   /** The first entry of each select: what an empty value means here. */
   agentDefault: string;
   modelDefault: string;
+  modelResetLabel: string;
+  effortDefault: string;
 };
 
 const TypedFields = ({ pair, role }: { pair: Pair; role: Role }) => {
   const [agent, setAgent] = useState(pair.agent);
   const [model, setModel] = useState(pair.model);
+  const [effort, setEffort] = useState(pair.effort);
   const [saved, setSaved] = useState(false);
-  useEffect(() => { setAgent(pair.agent); setModel(pair.model); }, [pair.agent, pair.model]);
+  useEffect(() => { setAgent(pair.agent); setModel(pair.model); setEffort(pair.effort); }, [pair.agent, pair.model, pair.effort]);
   const badModel = model.trim() !== '' && !/^[^\s/]+\/\S+$/.test(model.trim());
-  const dirty = agent.trim() !== pair.agent || model.trim() !== pair.model;
+  const dirty = agent.trim() !== pair.agent || model.trim() !== pair.model || effort.trim() !== pair.effort;
   return (
     <>
       <TextField label={COPY[role].agent} value={agent} onChange={(v) => { setAgent(v); setSaved(false); }} placeholder={`${COPY[role].example}, or empty for: ${pair.agentDefault}`} disabled={pair.disabled} mono />
@@ -65,30 +72,41 @@ const TypedFields = ({ pair, role }: { pair: Pair; role: Role }) => {
         mono
         {...(badModel ? { error: 'Write it as provider/model, for example fireworks-ai/accounts/fireworks/models/kimi-k3.' } : {})}
       />
+      <EffortSelect role={role} value={effort} defaultLabel={pair.effortDefault} onChange={(next) => { setEffort(next); setSaved(false); }} disabled={pair.disabled} />
       <div class="sui-row">
-        <Button label="Save" size="sm" disabled={pair.disabled || !dirty || badModel} onClick={() => { void pair.save(agent.trim(), model.trim()).then((ok) => setSaved(ok)); }} />
+        <Button label="Save" size="sm" disabled={pair.disabled || !dirty || badModel} onClick={() => { void pair.save(agent.trim(), model.trim(), effort.trim()).then((ok) => setSaved(ok)); }} />
+        <PickModelButton value={model} onPick={(next) => { setModel(next); setSaved(false); }} disabled={pair.disabled} />
         {saved && <span class="sui-small sui-muted">Saved</span>}
       </div>
     </>
   );
 };
 
-/** Pick an agent and a model from what OpenCode offers; a pick is saved at once. */
+/** Pick an agent from what OpenCode offers, a model through OpenChamber's picker and an effort level; each saves at once. */
 const AgentModelFields = ({ pair, role, choices }: { pair: Pair; role: Role; choices: Choices | null }) => {
   if (!choices) return <TypedFields pair={pair} role={role} />;
   const agents = withSaved(choices.agents, pair.agent, pair.agentDefault);
-  const models = withSaved(choices.models, pair.model, pair.modelDefault);
   return (
     <div class="lin-field-pair">
-      <Select label={COPY[role].agent} value={pair.agent || DEFAULT_ID} options={agents} disabled={pair.disabled} onChange={(id) => { void pair.save(id === DEFAULT_ID ? '' : id, pair.model); }} />
-      <Select
-        label={COPY[role].model}
-        value={pair.model || DEFAULT_ID}
-        options={models}
+      <Select label={COPY[role].agent} value={pair.agent || DEFAULT_ID} options={agents} disabled={pair.disabled} onChange={(id) => { void pair.save(id === DEFAULT_ID ? '' : id, pair.model, pair.effort); }} />
+      <div class="lin-model-field">
+        <ModelChoice
+          role={role}
+          models={choices.models}
+          value={pair.model}
+          fallback={pair.modelDefault}
+          onPick={(model) => { void pair.save(pair.agent, model, pair.effort); }}
+          onReset={() => { void pair.save(pair.agent, '', pair.effort); }}
+          resetLabel={pair.modelResetLabel}
+          disabled={pair.disabled}
+        />
+      </div>
+      <EffortSelect
+        role={role}
+        value={pair.effort}
+        defaultLabel={pair.effortDefault}
+        onChange={(effort) => { void pair.save(pair.agent, pair.model, effort); }}
         disabled={pair.disabled}
-        searchable
-        searchPlaceholder="Search models"
-        onChange={(id) => { void pair.save(pair.agent, id === DEFAULT_ID ? '' : id); }}
       />
     </div>
   );
@@ -110,11 +128,17 @@ const RoleFields = ({ state, role }: { state: DetectionState; role: Role }) => {
   const everywhere: Pair = {
     agent: all[k.agent] ?? '',
     model: all[k.model] ?? '',
+    effort: all[k.effort] ?? '',
     disabled: false,
     agentDefault: COPY[role].agentDefault,
     modelDefault: hostModel,
-    save: async (agent, model) => {
-      const next = { ...all, [k.agent]: agent || undefined, [k.model]: model || undefined };
+    modelResetLabel: 'Use default',
+    effortDefault: 'Default',
+    save: async (agent, model, effort) => {
+      const next = { ...all };
+      if (agent) next[k.agent] = agent; else delete next[k.agent];
+      if (model) next[k.model] = model; else delete next[k.model];
+      if (effort) next[k.effort] = effort; else delete next[k.effort];
       put('settings:agent-defaults', next);
       const saved = await setAgentDefaults(next);
       invalidate('start-choices:');
@@ -125,11 +149,14 @@ const RoleFields = ({ state, role }: { state: DetectionState; role: Role }) => {
   const folder: Pair = {
     agent: mapping?.[k.agent]?.trim() ?? '',
     model: mapping?.[k.model]?.trim() ?? '',
+    effort: mapping?.[k.effort]?.trim() ?? '',
     disabled: !mapping,
     agentDefault: inherited(all[k.agent], COPY[role].agentDefault, list?.agents ?? []),
     modelDefault: inherited(all[k.model], hostModel, list?.models ?? []),
-    save: async (agent, model) => {
-      const saved = await state.update({ [k.agent]: agent, [k.model]: model });
+    modelResetLabel: 'Use All folders',
+    effortDefault: `All folders: ${all[k.effort] ? effortLabel(all[k.effort]) : 'Default'}`,
+    save: async (agent, model, effort) => {
+      const saved = await state.update({ [k.agent]: agent, [k.model]: model, [k.effort]: effort });
       invalidate('start-choices:');
       return saved;
     },
@@ -185,7 +212,7 @@ const reviewLabel = (mode: ReviewMode) => REVIEW_OPTIONS.find((o) => o.id === mo
 
 const reviewText = (mode: ReviewMode) => (mode === 'off'
   ? 'The build ends when the code is written and tested.'
-  : `${mode === 'auto' ? 'The build commits, pushes and opens the merge request without asking, assigned to you. ' : 'The build shows its usual commit, push and merge request options and waits for your choice. '}Then it watches the pipeline and fixes AI review comments, and replies to or resolves only the threads the AI reviewers started. It never touches other people's threads. It does not ask again a reviewer that already reviewed or said its review finished, and if one stays silent it says so instead of requesting a review. A re-review you ask for uses the reviewer's full review, which re-reads every commit. It offers Merge only when required approvals and merge checks pass, and merging needs your click. If a comment needs your decision it asks, and after your answer it checks for new AI comments again before finishing. Choosing this is your permission for those pushes and AI thread replies.`);
+  : `${mode === 'auto' ? 'The build commits, pushes and opens the merge request without asking, assigned to you. ' : 'The build shows its usual commit, push and merge request options and waits for your choice. '}Then it watches the pipeline and fixes AI review comments, and replies to or resolves only the threads the AI reviewers started. It never touches other people's threads. It polls the pipeline and reviewers every 15 seconds, stops waiting as soon as a review finishes, batches fixes into one push so a push does not supersede a running review, and uses the local CodeRabbit CLI first when it is installed and signed in. Non-final merge requests use Refs instead of Closes so merging them keeps the issue in progress. It does not ask again a reviewer that already reviewed or said its review finished, and if one stays silent it says so instead of requesting a review. A re-review you ask for uses the reviewer's full review, which re-reads every commit. It offers Merge only when required approvals and merge checks pass, and merging needs your click. If a comment needs your decision it asks, and after your answer it checks for new AI comments again before finishing. Choosing this is your permission for those pushes and AI thread replies.`);
 
 /** One "After the build" choice and its AI reviewers: the one for every folder, or this folder's. */
 type ReviewPair = {

@@ -28,6 +28,8 @@ export type BuildSource = {
   agent: string | null;
   inWorktree: boolean;
   updatedAt: number;
+  context?: GuestSessionRecord['context'];
+  tokens?: GuestSessionRecord['tokens'];
 };
 
 export const sourceOf = (session: GuestSessionRecord): BuildSource => ({
@@ -37,6 +39,8 @@ export const sourceOf = (session: GuestSessionRecord): BuildSource => ({
   agent: session.agent ?? null,
   inWorktree: session.worktree !== null,
   updatedAt: session.updatedAt,
+  context: session.context ?? null,
+  tokens: session.tokens ?? null,
 });
 
 /**

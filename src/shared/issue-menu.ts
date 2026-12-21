@@ -5,7 +5,7 @@ import { compareStates, PRIORITY_NAMES } from './grouping.ts';
 import type { Change } from './moves.ts';
 import type { CycleSummary, IssueRow, Label, ProjectMilestoneSummary, ProjectSummary, RelatedIssue, Team, User, WorkflowState } from './types.ts';
 
-export type IssuePrompt = 'team' | 'release' | 'sla' | 'link' | 'customer' | 'document' | 'suggestions' | 'rename' | 'copy' | 'convert-project' | 'convert-subissue' | 'reminder-custom';
+export type IssuePrompt = 'team' | 'release' | 'sla' | 'link' | 'customer' | 'document' | 'suggestions' | 'rename' | 'copy' | 'convert-project' | 'convert-subissue' | 'add-subissue' | 'reminder-custom';
 
 export type RelationChoice = {
   id: 'related' | 'blocking' | 'blocked' | 'duplicate' | 'similar';
@@ -263,9 +263,11 @@ export const issueMenu = (issue: IssueRow, data: MenuData): MenuSection[] => {
   const markAs: MenuItem = {
     id: 'mark-as', label: 'Mark as', icon: { kind: 'glyph', name: 'mark' },
     children: [
+      { id: 'mark-as:parent-of', label: 'Parent of...', action: prompt('add-subissue') },
+      { id: 'mark-as:subissue-of', label: 'Sub-issue of...', action: prompt('convert-subissue') },
       { id: 'mark-as:related', label: 'Related to...', action: relation(RELATIONS.related, false) },
-      { id: 'mark-as:blocking', label: 'Blocking...', action: relation(RELATIONS.blocking, false) },
       { id: 'mark-as:blocked', label: 'Blocked by...', action: relation(RELATIONS.blocked, false) },
+      { id: 'mark-as:blocking', label: 'Blocking...', action: relation(RELATIONS.blocking, false) },
       { id: 'mark-as:duplicate', label: 'Duplicate of...', action: relation(RELATIONS.duplicate, false) },
       { id: 'mark-as:similar', label: 'Similar to...', action: relation(RELATIONS.similar, false) },
     ],

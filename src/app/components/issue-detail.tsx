@@ -23,14 +23,14 @@ import { Markdown } from '../../shared/markdown.tsx';
 import { openedIssuePush, pushSnapshot } from '../../shared/snapshot.ts';
 import { dependencyGroup } from '../../shared/relations.ts';
 import type { Comment, DocumentSummary, HistoryEvent, IssueDetail as Detail, IssueRow as IssueRowData, ParentSummaryResult, RelatedIssue } from '../../shared/types.ts';
-import type { IssuePrompt, MenuAction, RelationChoice } from '../../shared/issue-menu.ts';
+import { isShortcut, PROPERTY_SHORTCUTS, type IssuePrompt, type MenuAction, type RelationChoice } from '../../shared/issue-menu.ts';
 import { teamEstimateType } from '../../shared/workspace.ts';
 import { IssueRow } from './issue-row.tsx';
 import {
   AssigneeEdit, CycleEdit, DueDateEdit, EstimateEdit, LabelsEdit, MilestoneEdit, PriorityEdit, ProjectEdit, save, StatusEdit,
 } from './property-editors.tsx';
 import { BuildPanel, PlanActions, useBuildSource } from '../../shared/build-panel.tsx';
-import { Modal } from './modal.tsx';
+import { Modal } from '../../shared/modal.tsx';
 import { keepKeys, MarkdownField } from './markdown-field.tsx';
 import { StartSessionDialog } from './start-session.tsx';
 import { copyText, CopyButtons } from '../../shared/icon-buttons.tsx';
@@ -43,6 +43,7 @@ import { TeamMoveDialog } from './team-move.tsx';
 import { createIssueRelation } from '../../shared/writes.ts';
 import { IssuePlanning } from './issue-planning.tsx';
 import { CoordinateBuildsDialog } from './coordinate-builds.tsx';
+import { BulkActionDialog, type PropertyAction } from './bulk-action-dialog.tsx';
 
 const PRIORITY_NAME = ['No priority', 'Urgent', 'High', 'Medium', 'Low'] as const;
 
@@ -92,6 +93,9 @@ const SideSection = ({ title, children }: { title: string; children: preact.Comp
     {children}
   </section>
 );
+
+const typingIn = (target: EventTarget | null): boolean =>
+  target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
 const contextPoint = (event: MouseEvent): { x: number; y: number } => {
   const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
@@ -393,11 +397,13 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
   const [building, setBuilding] = useState(false);
   const [coordinating, setCoordinating] = useState(false);
   const [addingSubIssue, setAddingSubIssue] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ issue: IssueRowData; x: number; y: number } | null>(null);
   const [prompt, setPrompt] = useState<{ issue: IssueRowData; prompt: IssuePrompt } | null>(null);
   const [relation, setRelation] = useState<{ issue: IssueRowData; relation: RelationChoice; create: boolean } | null>(null);
   const [moving, setMoving] = useState<{ issue: IssueRowData; choices: TeamChoice[]; extra: IssueInput; manual?: boolean } | null>(null);
   const [deleting, setDeleting] = useState<IssueRowData | null>(null);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkAction, setBulkAction] = useState<PropertyAction | null>(null);
   const directory = useReady()?.directory ?? null;
   const buildSource = useBuildSource(directory, id);
   const [triaging, setTriaging] = useState(false);
@@ -412,6 +418,34 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
   useEffect(() => {
     if (!issue && detail.error) onUnavailable?.();
   }, [detail.error]);
+
+  // Cmd+K on the viewed issue opens the same command palette the issue list uses for a selection; Cmd plus a
+  // property key goes straight to that submenu. The list's own handler runs first when it has a selection.
+  useEffect(() => {
+    if (!issue) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const command = (event.metaKey || event.ctrlKey) && !event.altKey;
+      if (!command || typingIn(event.target)) return;
+      if (starting || building || coordinating || addingSubIssue || contextMenu || prompt || relation || moving || deleting) return;
+      if (document.querySelector('.lin-modal, .lin-command, .lin-menu, .oc-sdk-popup')) return;
+      const key = event.code.startsWith('Key') ? event.code.slice(3) : event.key;
+      if (!event.shiftKey && key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setBulkAction(null);
+        setBulkOpen(true);
+        return;
+      }
+      const property = Object.entries(PROPERTY_SHORTCUTS).find(([, shortcut]) => isShortcut(shortcut, key, event.shiftKey))?.[0];
+      if (property) {
+        event.preventDefault();
+        setBulkAction(property as PropertyAction);
+        setBulkOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [issue, starting, building, coordinating, addingSubIssue, contextMenu, prompt, relation, moving, deleting]);
 
   if (!issue) {
     return (
@@ -468,18 +502,18 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
   const parentDone = parentChildren.filter((child) => ['completed', 'canceled', 'duplicate'].includes(child.state.type)).length;
   const relations = relationGroups(issue);
   const editorProps = { issue, team };
-  const menuAction = (action: MenuAction) => {
+  const menuAction = (target: IssueRowData, action: MenuAction) => {
     if (action.kind === 'prompt') {
-      if (action.prompt !== 'team') { setPrompt({ issue, prompt: action.prompt }); return; }
-      const choices = (workspace.data?.teams ?? []).filter((other) => other.id !== issue.team.id).flatMap((other) => {
+      if (action.prompt !== 'team') { setPrompt({ issue: target, prompt: action.prompt }); return; }
+      const choices = (workspace.data?.teams ?? []).filter((other) => other.id !== target.team.id).flatMap((other) => {
         const state = acceptStateOf(other, workspace.data?.statesByTeam.get(other.id) ?? []);
         return state ? [{ teamId: other.id, state }] : [];
       });
-      if (choices.length) setMoving({ issue, choices, extra: {}, manual: true });
+      if (choices.length) setMoving({ issue: target, choices, extra: {}, manual: true });
       else void toast(host, 'info', 'No other team has an available default status.');
       return;
     }
-    if (action.kind === 'relation') setRelation({ issue, relation: action.relation, create: action.create });
+    if (action.kind === 'relation') setRelation({ issue: target, relation: action.relation, create: action.create });
   };
 
   return (
@@ -524,8 +558,11 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
         class="lin-issue-grid"
         onContextMenu={(event) => {
           event.preventDefault();
+          // A right click on a sub-issue row opens the menu for that child, not the issue around it.
+          const clicked = (event.target as HTMLElement | null)?.closest<HTMLElement>('[data-issue]')?.dataset.issue;
+          const child = clicked && clicked !== issue.identifier ? issue.children.nodes.find((item) => item.identifier === clicked) : undefined;
           const point = contextPoint(event);
-          setContextMenu({ x: point.x, y: point.y });
+          setContextMenu({ issue: child ?? issue, x: point.x, y: point.y });
         }}
       >
         <div class="lin-issue-head">
@@ -610,13 +647,13 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
       </div>
       {contextMenu && (
         <IssueMenu
-          issue={issue}
+          issue={contextMenu.issue}
           x={contextMenu.x}
           y={contextMenu.y}
           onClose={() => setContextMenu(null)}
-          onOpen={(opened) => onOpenIssue(opened.identifier)}
-          onDelete={setDeleting}
-          onAction={(_issue, action) => menuAction(action)}
+          onOpen={(opened) => { setContextMenu(null); onOpenIssue(opened.identifier); }}
+          onDelete={(target) => { setContextMenu(null); setDeleting(target); }}
+          onAction={(target, action) => { setContextMenu(null); menuAction(target, action); }}
         />
       )}
       {prompt && <IssueActionDialog issue={prompt.issue} prompt={prompt.prompt} onClose={() => setPrompt(null)} onOpen={(opened) => { setPrompt(null); onOpenIssue(opened.identifier); }} />}
@@ -655,6 +692,15 @@ export const IssueDetail = ({ id, stacked, origin, pane, onClose, onOpenIssue, o
         <Modal title={`Start a build for ${issue.identifier}`} onClose={() => setBuilding(false)}>
           <BuildPanel identifier={issue.identifier} source={buildSource} detail={issue} onClose={() => setBuilding(false)} />
         </Modal>
+      )}
+      {bulkOpen && (
+        <BulkActionDialog
+          issues={[issue]}
+          viewerId={workspace.data?.viewer.id ?? ''}
+          initialAction={bulkAction}
+          onClose={() => { setBulkOpen(false); setBulkAction(null); }}
+          onDone={() => { setBulkOpen(false); setBulkAction(null); }}
+        />
       )}
     </article>
   );

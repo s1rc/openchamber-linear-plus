@@ -9,10 +9,10 @@ import { unresolvedBlockers } from '../../shared/blockers.ts';
 import { ModelPick } from '../../shared/model-pick.tsx';
 import { MoveRow, useMoveChoice } from '../../shared/move-row.tsx';
 import { retryBranchName } from '../../shared/moves.ts';
-import { findIssueWorktree, openStartedSession, startPlanFor, startSessionFor } from '../../shared/start-session.ts';
+import { branchExists, findIssueWorktree, openStartedSession, startPlanFor, startSessionFor } from '../../shared/start-session.ts';
 import { getLeadMode, getStartMoves, getStartState, setStartState } from '../../shared/storage.ts';
 import type { IssueDetail } from '../../shared/types.ts';
-import { Modal } from './modal.tsx';
+import { Modal } from '../../shared/modal.tsx';
 
 /** `plan`: Start plan, the plan session with the folder's plan agent and model; else Start session. */
 export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetail; plan?: boolean; onClose: () => void }) => {
@@ -32,23 +32,37 @@ export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetai
   const existing = made ?? found;
   // New-worktree starts the host refused: each one moves to the next branch name, in case the name is taken.
   const [refused, setRefused] = useState(0);
+  const [skippedBranch, setSkippedBranch] = useState(false);
   const branch = retryBranchName(issue.branchName, refused);
   const [lastState, setLastState] = useState<string | null>(null);
   // The remembered status is read before the first click can use it.
   const [prefLoaded, setPrefLoaded] = useState(false);
   const choice = useMoveChoice(plan ? 'plan' : 'session', issue, lastState, allowMove);
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [acceptBlockers, setAcceptBlockers] = useState(false);
   const blockers = unresolvedBlockers(issue);
   useEffect(() => { void getStartMoves().then(setAllowMove); }, []);
   useEffect(() => { if (plan) void getLeadMode().then(setLead, () => setLead(false)); }, [plan]);
   useEffect(() => { void getStartState(issue.team.id).then(setLastState, () => undefined).finally(() => setPrefLoaded(true)); }, [issue.team.id]);
   useEffect(() => { void findIssueWorktree(directory, issue.branchName).then(setFound); }, [directory, issue.branchName]);
+  // A branch left behind by a removed worktree would make the new worktree start fail. Check first and move to
+  // the next free suffix, so the dialog shows the branch it will really create.
+  useEffect(() => {
+    if (!worktree || existing || busy || refused >= 20) return undefined;
+    let live = true;
+    void branchExists(directory, branch).then((taken) => {
+      if (!live || !taken) return;
+      setSkippedBranch(true);
+      setRefused((n) => n + 1);
+    });
+    return () => { live = false; };
+  }, [directory, issue.branchName, refused, worktree, existing, busy]);
 
   const start = async () => {
     setBusy(true);
     try {
-      const outcome = await (plan ? startPlanFor : startSessionFor)(issue, { worktree, move: choice.move, existing, branch, state: choice.selected, directoryHint: directory, ...(plan && model ? { model } : {}), ...(plan && lead !== null ? { lead, existingSession: madeSession } : {}) });
+      const outcome = await (plan ? startPlanFor : startSessionFor)(issue, { worktree, move: choice.move, existing, branch, state: choice.selected, directoryHint: directory, ...(plan && model ? { model } : {}), ...(plan && effort ? { variant: effort } : {}), ...(plan && lead !== null ? { lead, existingSession: madeSession } : {}) });
       if (!outcome.started) {
         setMade(outcome.directory);
         setMadeSession(outcome.session ?? null);
@@ -86,6 +100,9 @@ export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetai
         <Banner tone="warning" title={`The worktree is ready, but the ${noun} did not start`} body={reason ? `${reason} Retry starts it in ${made}.` : `Retry starts the ${noun} in ${made}.`} />
       )}
       {!made && found && <Banner tone="info" title="This issue already has a worktree" body={`The session starts in ${found}, on branch ${issue.branchName}.`} />}
+      {!existing && worktree && skippedBranch && (
+        <Banner tone="info" title="Using a fresh branch name" body={`The branch ${issue.branchName} already exists without an active worktree, so a new worktree will be created on ${branch}.`} />
+      )}
       <Switch
         label={existing ? 'Work in the existing worktree' : 'Work in a new worktree'}
         description={`Branch ${branch}`}
@@ -95,7 +112,7 @@ export const StartSessionDialog = ({ issue, plan, onClose }: { issue: IssueDetai
       />
       <BlockerGate blockers={blockers} accepted={acceptBlockers} onChange={setAcceptBlockers} action={plan ? 'Start plan anyway' : 'Start session anyway'} />
       <MoveRow choice={choice} disabled={busy} />
-      {plan && <ModelPick role="plan" directory={directory} value={model} onChange={setModel} disabled={busy} />}
+      {plan && <ModelPick role="plan" directory={directory} value={model} onChange={setModel} effort={effort} onEffortChange={setEffort} disabled={busy} />}
       <div class="sui-muted sui-small">
         {!plan
           ? "The session gets the issue's title, status, description and latest comments."

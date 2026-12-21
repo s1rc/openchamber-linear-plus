@@ -30,12 +30,12 @@ const disk: Record<string, string> = {
 };
 const mapping: MappingConfig = { directory: REPO, teamIds: ['t-eng'], linearProjectIds: ['p1'], activeProjectId: 'p1', finishComments: 'draft', updatedAt: 1 };
 
-type Calls = { instructions: [string | null, string][]; started: Record<string, unknown>[]; sent: [string, string][]; settings: Record<string, string>; reply: string | null; status: 'idle' | 'busy' | 'waiting'; title: [string, { identifier: string; title: string; sessionId?: string | null }][] };
+type Calls = { instructions: [string | null, string][]; started: Record<string, unknown>[]; sent: [string, string][]; settings: Record<string, string>; reply: string | null; status: 'idle' | 'busy' | 'waiting'; title: [string, { identifier: string; title: string; sessionId?: string | null }][]; notifications: { title: string; body?: string; tag?: string }[] };
 
-const setup = (options: { key?: string; gql?: Gql; flags?: string[]; config?: boolean; title?: TitleWorktree; remote?: (directory: string) => Promise<string | null> } = {}) => {
+const setup = (options: { key?: string; gql?: Gql; flags?: string[]; config?: boolean; title?: TitleWorktree; remote?: (directory: string) => Promise<string | null>; branch?: (directory: string, branch: string) => Promise<boolean> } = {}) => {
   const store = memoryStore(options.flags);
   if (options.config !== false) store.files.set('config.json', { directories: { [REPO]: mapping } });
-  const calls: Calls = { instructions: [], started: [], sent: [], settings: options.key ? { 'api-key': options.key } : {}, reply: '1. Do it', status: 'idle', title: [] };
+  const calls: Calls = { instructions: [], started: [], sent: [], settings: options.key ? { 'api-key': options.key } : {}, reply: '1. Do it', status: 'idle', title: [], notifications: [] };
   let clock = 1_000_000;
   const titleWorktree: TitleWorktree = options.title ?? (async (directory, input) => {
     calls.title.push([directory, input]);
@@ -44,9 +44,11 @@ const setup = (options: { key?: string; gql?: Gql; flags?: string[]; config?: bo
   const deps: Deps = {
     titleWorktree,
     readRemote: options.remote,
+    branchExists: options.branch,
     host: {
       setInstructions: async (directory, text) => { calls.instructions.push([directory, text]); return { saved: true }; },
       readSettings: async () => calls.settings,
+      notify: async (input) => { calls.notifications.push({ title: input.title, body: input.body, tag: input.tag }); return { delivered: true } as const; },
       sessions: {
         start: async (input) => { calls.started.push(input as Record<string, unknown>); return { sessionId: 'ses_build', directory: input.directory ?? null }; },
         send: async (sessionId, prompt) => { calls.sent.push([sessionId, prompt]); return { sent: true }; },
@@ -164,6 +166,26 @@ describe('session events', () => {
     expect((await ctx.call('GET', '/drafts')).body.drafts[0].body).toContain('All done.');
   });
 
+  test('notifies for a ready plan, a waiting permission and a failed turn', async () => {
+    const ctx = setup();
+    const plan = ['## Plan', '', ...Array.from({ length: 60 }, (_, index) => `${index + 1}. Step ${index + 1} with enough detail to read as a plan` )].join('\n');
+    await deliver(ctx, finished({}, plan));
+    expect(ctx.calls.notifications).toContainEqual({ title: 'Plan ready for ENG-5', body: 'Slow login', tag: 'linear-plus:ENG-5:plan' });
+    const permission = finished();
+    permission.event.id = 'e-permission';
+    permission.event.type = 'permission-asked';
+    permission.event.permission = { requestId: 'p1' };
+    (permission as unknown as { content: unknown }).content = { type: 'permission-asked', sessionTitle: 'Slow login', action: 'bash', resources: ['git push'], message: 'Allow push?' };
+    await deliver(ctx, permission);
+    expect(ctx.calls.notifications.some((row) => row.title === 'ENG-5 needs permission' && row.body === 'Allow push?')).toBe(true);
+    const failed = finished();
+    failed.event.id = 'e-failed';
+    failed.event.type = 'turn-failed';
+    (failed as unknown as { content: unknown }).content = { type: 'turn-failed', sessionTitle: 'Slow login', error: { type: 'provider', message: 'boom' } };
+    await deliver(ctx, failed);
+    expect(ctx.calls.notifications.some((row) => row.title === 'ENG-5 stopped with an error' && row.body === 'boom')).toBe(true);
+  });
+
   test('the service never posts: a finished turn makes no Linear call at all', async () => {
     let called = 0;
     const ctx = setup({ key: 'lin_api_x', gql: (async () => { called += 1; throw new Error('read only'); }) as Gql });
@@ -209,11 +231,11 @@ describe('plan to build', () => {
   test('starts the build in the planning session\'s worktree with the folder\'s agent and model', async () => {
     const ctx = setup();
     ctx.calls.reply = '## Plan\n1. Raise the window\n2. Test it';
-    await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, buildAgent: 'build', buildModel: 'fireworks/kimi-k2' } } });
+    await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, buildAgent: 'build', buildModel: 'fireworks/kimi-k2', buildEffort: 'high' } } });
     await deliver(ctx, finished({}, ctx.calls.reply));
     const { body } = await ctx.call('POST', '/handoff', { force: true, sessionId: 'ses_1', identifier: 'eng-5', issueTitle: 'Slow login' });
     expect(body).toMatchObject({ ok: true, sessionId: 'ses_build', directory: WT });
-    expect(ctx.calls.started[0]).toMatchObject({ directory: WT, agent: 'build', model: 'fireworks/kimi-k2', title: 'ENG-5 build' });
+    expect(ctx.calls.started[0]).toMatchObject({ directory: WT, agent: 'build', model: 'fireworks/kimi-k2', variant: 'high', title: 'ENG-5 build' });
     const prompt = String(ctx.calls.started[0]!.prompt);
     expect(prompt).toContain('ENG-5 (Slow login)');
     expect(prompt).toContain('matt/eng-5-slow-login');
@@ -340,10 +362,10 @@ describe('plan to build', () => {
 describe('start plan', () => {
   test('starts the plan session in the folder with the plan agent and the folder\'s plan model', async () => {
     const ctx = setup();
-    await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, planModel: 'anthropic/claude-opus-4-5' } } });
+    await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, planModel: 'anthropic/claude-opus-4-5', planEffort: 'max' } } });
     const { body } = await ctx.call('POST', '/plan', { identifier: 'eng-5', directory: WT, issueTitle: 'Slow login', context: 'ENG-5: Slow login\nLogins time out.' });
     expect(body).toMatchObject({ ok: true, sessionId: 'ses_build', directory: WT });
-    expect(ctx.calls.started[0]).toMatchObject({ directory: WT, agent: 'plan', model: 'anthropic/claude-opus-4-5', title: 'ENG-5 plan' });
+    expect(ctx.calls.started[0]).toMatchObject({ directory: WT, agent: 'plan', model: 'anthropic/claude-opus-4-5', variant: 'max', title: 'ENG-5 plan' });
     const prompt = String(ctx.calls.started[0]!.prompt);
     expect(prompt).toContain('Do not change any files yet');
     expect(prompt).toContain('matt/eng-5-slow-login');
@@ -392,8 +414,8 @@ describe('start plan', () => {
     ctx.calls.reply = '## Plan\n1. Raise the window\n2. Test it';
     await deliver(ctx, finished({}, ctx.calls.reply));
     await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, planModel: 'anthropic/claude-opus-4-5', buildModel: 'fireworks/kimi-k2' } } });
-    await ctx.call('POST', '/plan', { identifier: 'ENG-5', directory: WT, model: 'openai/gpt-5' });
-    expect(ctx.calls.started[0]).toMatchObject({ agent: 'plan', model: 'openai/gpt-5' });
+    await ctx.call('POST', '/plan', { identifier: 'ENG-5', directory: WT, model: 'openai/gpt-5', variant: 'low' });
+    expect(ctx.calls.started[0]).toMatchObject({ agent: 'plan', model: 'openai/gpt-5', variant: 'low' });
     await ctx.call('POST', '/plan', { identifier: 'ENG-6', directory: WT, model: 'not a model' });
     expect(ctx.calls.started[1]).toMatchObject({ model: 'anthropic/claude-opus-4-5' });
     await ctx.call('POST', '/handoff', { force: true, sessionId: 'ses_1', identifier: 'ENG-5', model: 'openai/gpt-5' });
@@ -402,9 +424,9 @@ describe('start plan', () => {
 
   test('GET /choices says what a plan and a build would use here', async () => {
     const ctx = setup();
-    await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, buildModel: 'fireworks/kimi-k2' } }, defaults: { planAgent: 'architect' } });
+    await ctx.call('PUT', '/config', { directories: { [REPO]: { ...mapping, buildModel: 'fireworks/kimi-k2', buildEffort: 'high' } }, defaults: { planAgent: 'architect' } });
     const { body } = await ctx.call('GET', '/choices', undefined, `directory=${WT}`);
-    expect(body.current).toEqual({ plan: { agent: 'architect' }, build: { agent: 'build', model: 'fireworks/kimi-k2' } });
+    expect(body.current).toEqual({ plan: { agent: 'architect' }, build: { agent: 'build', model: 'fireworks/kimi-k2', variant: 'high' } });
   });
 
   test('works in a folder that is not mapped, and refuses a bad body or a second click', async () => {
@@ -970,6 +992,14 @@ describe('coordinator', () => {
     expect((await ctx.call('POST', '/repo-remote', { directory: REPO })).body).toEqual({ ok: true, url: 'git@gitlab.com:acme/api.git' });
     expect((await ctx.call('POST', '/repo-remote', { directory: WT })).body).toEqual({ ok: true, url: null });
     expect((await ctx.call('POST', '/repo-remote', { directory: 'relative' })).body.ok).toBe(false);
+  });
+
+  test('reports a local branch left behind without a worktree, so a new worktree can skip its name', async () => {
+    const ctx = setup({ branch: async (directory, branch) => directory === REPO && branch === 'stale-branch' });
+    expect((await ctx.call('POST', '/branch-exists', { directory: REPO, branch: 'stale-branch' })).body).toEqual({ ok: true, exists: true });
+    expect((await ctx.call('POST', '/branch-exists', { directory: REPO, branch: 'free-branch' })).body).toEqual({ ok: true, exists: false });
+    expect((await ctx.call('POST', '/branch-exists', { directory: 'relative', branch: 'stale-branch' })).body.ok).toBe(false);
+    expect((await ctx.call('POST', '/branch-exists', { directory: REPO })).body.ok).toBe(false);
   });
 
   test('a child without a worktree directory is left out', async () => {

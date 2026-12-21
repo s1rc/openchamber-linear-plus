@@ -1,0 +1,8 @@
+{
+  "id": "linear-plus",
+  "name": "Linear+",
+  "tint": true,
+  "icons": {
+    "linear-plus": "icons/linear-plus.png"
+  }
+}

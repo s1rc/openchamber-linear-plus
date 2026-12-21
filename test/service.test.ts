@@ -206,6 +206,7 @@ describe('planPrompt', () => {
     expect(text).toContain('Open decisions');
     expect(text).toContain('Linear+ verifies repositories linked from those issues');
     expect(planPrompt({ ...input, scale: 'Estimates: S = 2.' })).toContain('Give every work item one target repository');
+    expect(text).toContain('Begin the plan with a "Target repository:" line');
     expect(text).toContain('card = LinearIssue("ENG-5")');
     expect(text).toContain('```openui-lang\nroot = Stack([card])');
     expect(text).not.toMatch(/[\u2013\u2014\u2015]/);
@@ -219,6 +220,8 @@ describe('planPrompt', () => {
       ],
     });
     expect(text).toContain('gitlab.com/acme/argo (confirmed), gitlab.com/acme/api (possible)');
+    expect(text).toContain('Give every split-out work item its own target repository in the linear-plan block too');
+    expect(text).toContain('Begin the plan with a "Target repository:" line');
     expect(text).toContain('Write one coordinating plan');
     expect(text).toContain('execution order and dependencies');
     expect(text).toContain('Ask the user to confirm or reject every possible repository');
@@ -265,6 +268,14 @@ describe('what the build does after the code', () => {
     expect(text).toContain('I authorize these three steps');
     expect(text).toContain('CodeRabbit and Greptile');
     expect(text).not.toContain('show me those options');
+    expect(text).toContain('write Closes ENG-5 only when this merge request completes the whole issue');
+    expect(text).toContain('write Refs ENG-5 instead');
+    expect(text).toContain('so merging it does not move the issue to a finished status');
+  });
+  test('manual merge request mode also keeps non-final merge requests from closing the issue', () => {
+    const text = handoffPrompt({ ...base, review: { mode: 'mr', reviewers: '' } });
+    expect(text).toContain('write Closes ENG-5 only when this merge request completes the whole issue');
+    expect(text).toContain('otherwise write Refs ENG-5');
   });
   test('after a question it closes out new AI comments again, and it only touches the AI reviewers\' threads', () => {
     const steps = reviewSteps('auto', 'ENG-5', '').join('\n');
@@ -282,6 +293,21 @@ describe('what the build does after the code', () => {
     expect(steps).toContain('say so in your final message instead of requesting it');
     expect(steps).not.toContain('Request Review From CodeRabbit');
     expect(steps).not.toContain('Only post a request after I click');
+  });
+  test('review waits poll quickly, stop on completion and batch pushes around running reviews', () => {
+    const steps = reviewSteps('auto', 'ENG-5', 'CodeRabbit').join('\n');
+    expect(steps).toContain('check every 15 seconds');
+    expect(steps).toContain('Stop waiting for a reviewer as soon as its review finishes');
+    expect(steps).toContain('do not wait out the rest of the timeout');
+    expect(steps).toContain('Never push while a review is still running');
+    expect(steps).toContain('a push supersedes the running review and wastes a review');
+    expect(steps).toContain('@coderabbitai resume');
+    expect(steps).toContain('rate limit or usage limit');
+    expect(steps).toContain('command -v coderabbit');
+    expect(steps).toContain('coderabbit auth status');
+    expect(steps).toContain('coderabbit review --agent');
+    expect(steps).toContain('skip this step without asking when it is absent or not signed in');
+    expect(steps).toContain('Do not install or sign in to it');
   });
   test('required approvals block the merge card, optional approvals do not, and merging needs a click', () => {
     const steps = reviewSteps('auto', 'ENG-5', '').join('\n');
@@ -460,10 +486,13 @@ describe('pushes and config', () => {
     expect(sessionChoice('build', { buildAgent: 'mine', buildModel: 'a/b' }, { buildAgent: 'coder', buildModel: 'fw/kimi' })).toEqual({ agent: 'mine', model: 'a/b' });
     expect(sessionChoice('plan', { planAgent: 'bad agent!', planModel: 'kimi' }, { planAgent: 'architect', planModel: 'fw/kimi' })).toEqual({ agent: 'architect', model: 'fw/kimi' });
     expect(sessionChoice('plan', { buildAgent: 'coder' }, { buildModel: 'fw/kimi' })).toEqual({ agent: 'plan' });
+    expect(sessionChoice('build', {}, { buildAgent: 'coder', buildModel: 'fw/kimi', buildEffort: ' High ' })).toEqual({ agent: 'coder', model: 'fw/kimi', variant: 'high' });
+    expect(sessionChoice('plan', { planEffort: 'MAX' }, {}, {})).toEqual({ agent: 'plan', variant: 'max' });
+    expect(sessionChoice('plan', { planEffort: 'not an effort' }, { planEffort: 'low' }, { variant: 'xhigh' })).toEqual({ agent: 'plan', variant: 'xhigh' });
   });
 
   test('readConfig keeps the defaults for every folder, trimmed, and drops empty ones', () => {
-    expect(readConfig({ directories: {}, defaults: { planAgent: ' plan ', buildModel: ' fw/kimi ', planModel: '', other: 'x' } })).toEqual({ directories: {}, defaults: { planAgent: 'plan', buildModel: 'fw/kimi' } });
+    expect(readConfig({ directories: {}, defaults: { planAgent: ' plan ', buildModel: ' fw/kimi ', planModel: '', planEffort: ' high ', buildEffort: '', other: 'x' } })).toEqual({ directories: {}, defaults: { planAgent: 'plan', buildModel: 'fw/kimi', planEffort: 'high' } });
     expect(readConfig({ directories: {}, defaults: { planModel: ' ' } })).toEqual({ directories: {} });
     expect(readConfig({ directories: {}, defaults: 'x' })).toEqual({ directories: {} });
   });
@@ -472,6 +501,7 @@ describe('pushes and config', () => {
     const config = readConfig({ directories: { ignored: { directory: '/r', teamIds: ['t'], linearProjectIds: [], activeProjectId: 't', finishComments: 'whatever', buildModel: ' fw/kimi ' }, bad: { teamIds: [] } } })!;
     expect(Object.keys(config.directories)).toEqual(['/r']);
     expect(config.directories['/r']).toMatchObject({ finishComments: 'off', buildModel: 'fw/kimi', teamIds: ['t'] });
+    expect(readConfig({ directories: { a: { directory: '/a', planEffort: ' max ' } } })!.directories['/a']).toMatchObject({ planEffort: 'max' });
     expect(readConfig({ directories: { a: { directory: '/a', finishComments: 'draft' } } })!.directories['/a']!.finishComments).toBe('draft');
     expect(readConfig({ directories: { a: { directory: '/a', planAgent: ' plan ', planModel: ' fw/kimi ', postPlan: true } } })!.directories['/a']).toMatchObject({ planAgent: 'plan', planModel: 'fw/kimi', postPlan: true });
     expect('postPlan' in readConfig({ directories: { a: { directory: '/a', postPlan: 'yes' } } })!.directories['/a']!).toBe(false);

@@ -62,6 +62,7 @@ function installGuestScrollbarActivity(doc) {
 }
 var GUEST_SCROLLBAR_SCRIPT = `(${installGuestScrollbarActivity.toString()})(document);`;
 // node_modules/@openchamber/sdk/dist/manifest.js
+var GUEST_PROVIDER_LOGO_BYTES_MAX = 1024 * 1024;
 var TRACKER_URL_TOKENS = ["{id}", "{segment}", "{segments+}"];
 var TRACKER_URL_TOKEN_SET = new Set(TRACKER_URL_TOKENS);
 // node_modules/@openchamber/sdk/dist/session-events.js
@@ -203,11 +204,31 @@ var createServiceHost = ({ env }) => {
     setInstructions: (directory, text) => call("instructions.set", { directory, text }),
     emit: (topic, data) => call("panels.emit", { topic, data }),
     readSettings: () => call("settings.read", {}).then(({ settings }) => settings),
-    needsConfiguration: (message) => call("status.set", { needsConfiguration: message })
+    readLocale: () => call("locale.read", {}).then(({ locale }) => locale),
+    opencodePlugin: {
+      getOptions: () => call("opencodePlugin.getOptions", {}),
+      setOptions: (options, update) => {
+        const input = { options };
+        if (update?.unset !== undefined)
+          input.unset = update.unset;
+        if (update?.replace !== undefined)
+          input.replace = update.replace;
+        return call("opencodePlugin.setOptions", input);
+      }
+    },
+    needsConfiguration: (message) => call("status.set", { needsConfiguration: message }),
+    setMark: (target, mark) => call("marks.set", { target, mark }),
+    notify: (input) => call("notifications.send", input),
+    providerAccounts: {
+      list: () => call("providerAccounts.list", {}).then(({ providers }) => providers),
+      activate: (input) => call("providerAccounts.activate", input)
+    }
   };
 };
 // node_modules/@openchamber/sdk/dist/file-editor.js
 var patternExpressions = new Map;
+// node_modules/@openchamber/sdk/dist/opencode-plugin.js
+var RESERVED_OPTION_KEYS = new Set(["prototype", "constructor"]);
 // node_modules/@openchamber/sdk/dist/contract.js
 var GUEST_FILE_STAT_KINDS = ["file", "directory", "other", "missing"];
 var GUEST_GENERATE_LATE_KEEP_MS = 60 * 60000;
@@ -232,6 +253,7 @@ var HOST_REQUEST_ERROR_CODES = [
   "DENIED",
   "NO_MODEL",
   "MODEL_FAILED",
+  "TOO_MANY_NOTIFICATIONS",
   "UNSUPPORTED"
 ];
 var SERVICE_STATUS_VALUES = ["stopped", "starting", "ready", "failed"];
@@ -241,11 +263,14 @@ var fileStatKindSet = new Set(GUEST_FILE_STAT_KINDS);
 var HOST_PUSH_TYPES = new Set([
   "workspace",
   "shells",
+  "knowledge",
+  "workflow-runs",
   "ready",
   "directory",
   "session",
   "connection",
   "settings",
+  "opencode-plugin-options",
   "session-lifecycle",
   "item",
   "resolve",
@@ -256,7 +281,9 @@ var HOST_PUSH_TYPES = new Set([
   "file-open",
   "file-snapshot",
   "file-saved",
-  "generate-late"
+  "generate-late",
+  "microphone-audio",
+  "microphone-ended"
 ]);
 // node_modules/@openchamber/sdk/dist/service-providers.js
 var BROWSER_CONTROL_ACTIONS = [
@@ -543,15 +570,15 @@ var reviewerNames = (reviewers) => {
 var reviewSteps = (mode, identifier, reviewers) => {
   const names = reviewerNames(reviewers);
   const who = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
-  const open = mode === "auto" ? `2. Commit with a message that starts with ${identifier}, push this branch, and open a merge request (or pull request) assigned to me, with a title that starts with "${identifier}:" and a link to the Linear issue. I authorize these three steps.` : "2. Commit, push and open the merge request the way you normally offer them: show me those options and wait for my choice. Once the merge request exists, keep going without asking except for the review-request, decision and merge cards below.";
+  const open = mode === "auto" ? `2. Commit with a message that starts with ${identifier}, push this branch, and open a merge request (or pull request) assigned to me, with a title that starts with "${identifier}:" and a link to the Linear issue. In the merge request description, write Closes ${identifier} only when this merge request completes the whole issue. When the plan has more than one merge request, or work remains after this one, write Refs ${identifier} instead (or Part of ${identifier}), so merging it does not move the issue to a finished status. I authorize these three steps.` : `2. Commit, push and open the merge request the way you normally offer them: show me those options and wait for my choice. Once the merge request exists, keep going without asking except for the review-request, decision and merge cards below. In the merge request description, write Closes ${identifier} only when this merge request completes the whole issue; otherwise write Refs ${identifier} (or Part of ${identifier}), so merging it does not move the issue to a finished status.`;
   return [
     "Implement this plan now. Follow its steps in order, then finish the work in these steps:",
     "",
-    "1. Run the project's tests and linters, and fix what fails.",
+    "1. Run the project's tests and linters, and fix what fails. Before committing, check whether the CodeRabbit CLI is usable: when `command -v coderabbit` succeeds and `coderabbit auth status` reports it is signed in, run `coderabbit review --agent` on the changes and fix its actionable findings locally. Do not install or sign in to it, and skip this step without asking when it is absent or not signed in.",
     open,
-    "3. Watch the merge request's pipeline until it passes or fails: check it about once a minute with a short sleep, for at most 20 minutes. Fix failures you caused, push, and watch again.",
-    `4. Read every unresolved review comment written by ${who} (AI reviewers) on the merge request. Match the configured name or the bot account's username; CodeRabbit can use an instance-specific bot account. For each comment, fix it, or if you disagree, say why in a reply. You may reply to and resolve the threads those AI reviewers started, and only those: do not reply to, resolve or edit anyone else's threads.`,
-    `5. After each push, wait up to 15 minutes for ${who} and the pipeline to run again, then handle any new AI comments the same way. A reviewer that answers "Review finished", "already reviewed" or that it does not re-review already reviewed commits has nothing new for this push: stop asking it, treat its threads as done, and go on. Do not post a review command on your own; a reviewer that reviews on push already has it, and repeating the plain review command is a no-op when there are no new commits. If I ask for a re-review, use the reviewer's full-review command, which re-reads every commit: for CodeRabbit that is @coderabbitai full review, and when its comments come from an instance bot account, that account's username instead. If a reviewer stays silent, say so in your final message instead of requesting it. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
+    "3. Watch the merge request's pipeline until it passes or fails: check every 15 seconds with short sleeps, for at most 20 minutes. Stop watching as soon as it finishes. Fix failures you caused, push, and watch again.",
+    `4. Read every unresolved review comment written by ${who} (AI reviewers) on the merge request. Match the configured name or the bot account's username; CodeRabbit can use an instance-specific bot account. Collect every comment from the completed review and fix them in one batch rather than pushing after each comment. For each comment, fix it, or if you disagree, say why in a reply. You may reply to and resolve the threads those AI reviewers started, and only those: do not reply to, resolve or edit anyone else's threads.`,
+    `5. After each push, watch the pipeline and every AI reviewer in the same polling loop: check them every 15 seconds with short sleeps, for at most 15 minutes, and handle each one as soon as it finishes rather than waiting for the others first. Stop waiting for a reviewer as soon as its review finishes, its review check completes, or its latest comment says "Review finished", "already reviewed" or that it does not re-review already reviewed commits; handle its new comments at once and do not wait out the rest of the timeout. A reviewer that gives one of those answers has nothing new for this push: stop asking it, treat its threads as done, and go on. If a reviewer says reviews are paused, comment @coderabbitai resume once and keep polling; for an instance bot account use that account's username instead. If one reports a rate limit or usage limit, stop waiting for it and report that in your final message. A reviewer that stays silent gets no request from you: say so in your final message instead of requesting it. Do not post a review command on your own; a reviewer that reviews on push already has it, and repeating the plain review command is a no-op when there are no new commits. If I ask for a re-review, use the reviewer's full-review command, which re-reads every commit: for CodeRabbit that is @coderabbitai full review, and when its comments come from an instance bot account, that account's username instead. Never push while a review is still running: a push supersedes the running review and wastes a review. Fix every new comment from that round in one batch, push once, then poll again. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
     "6. If a comment needs a decision from me, ask me. When I answer, apply it, push, and go back to step 5: close out any new AI comments before you finish. Never finish while an AI comment is unresolved without telling me why.",
     "7. When the pipeline is green and no AI thread is unresolved, read the merge request's approval rules and merge status. If any required approval is outstanding, watch the merge request for changes and check again when it changes. Optional approvals never block. Do not offer a merge while a required approval is outstanding.",
     '8. When every required approval is satisfied (zero required approvals counts) and the merge request is mergeable, stop watching and show me one card with "Merge" and "Cancel". Do not merge unless I click Merge; that click authorizes the merge. Cancel leaves the merge request unmerged. If it is not mergeable, report the blocker instead of showing the card. Finish with one message: the merge request link, pipeline status, approval and merge state, a list of the AI comments you fixed, replied to or left for me, and any reviewer that stayed silent.'
@@ -565,13 +592,19 @@ var cleanAgent = (value, fallback = "build") => {
   const text = value?.trim();
   return text && /^[A-Za-z0-9._-]{1,64}$/.test(text) ? text : fallback;
 };
+var cleanVariant = (value) => {
+  const text = value?.trim().toLowerCase();
+  return text && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(text) ? text : undefined;
+};
 var sessionChoice = (role, folder, defaults, override = {}) => {
   const agentKey = role === "plan" ? "planAgent" : "buildAgent";
   const modelKey = role === "plan" ? "planModel" : "buildModel";
+  const effortKey = role === "plan" ? "planEffort" : "buildEffort";
   const text = (value) => typeof value === "string" ? value : undefined;
   const agent = [override.agent, folder?.[agentKey], defaults?.[agentKey]].map((v) => text(v)?.trim()).find((v) => v && cleanAgent(v, "") === v) ?? role;
   const model = [override.model, folder?.[modelKey], defaults?.[modelKey]].map((v) => cleanModel(text(v))).find(Boolean);
-  return model ? { agent, model } : { agent };
+  const variant = [override.variant, folder?.[effortKey], defaults?.[effortKey]].map((v) => cleanVariant(text(v))).find(Boolean);
+  return { agent, ...model ? { model } : {}, ...variant ? { variant } : {} };
 };
 var reviewChoice = (folder, defaults) => ({
   mode: folder?.reviewMode ?? defaults?.reviewMode ?? "off",
@@ -615,7 +648,12 @@ var planPrompt = (input) => {
     "---",
     "",
     "Read the code you need, then write a plan: what to change and where, in order, how to test it, and the risks.",
+    'Begin the plan with a "Target repository:" line naming the repository the plan changes as `host/group/repository`; a plan that changes several repositories names each on its own line. Use the confirmed repository from the repository scope when there is one.',
     "",
+    ...input.repositories?.length ? [
+      "Give every split-out work item its own target repository in the linear-plan block too.",
+      ""
+    ] : [],
     ...input.repositories?.length ? [
       `Repository scope: ${input.repositories.map((repo) => `${repo.name} (${repo.confirmed ? "confirmed" : "possible"})`).join(", ")}.`,
       "Write one coordinating plan for this scope. For every repository, name the target directory or files, the exact changes, execution order and dependencies, validation and rollback, and whether an MR is expected. Keep shared coordination and cross-repository checks separate from the repository sections.",
@@ -645,6 +683,7 @@ var childCall = (directory, title, choice, marker) => [
   `- title: ${JSON.stringify(title)}`,
   `- agent: ${JSON.stringify(choice.agent)}`,
   ...choice.model ? [`- model: ${JSON.stringify(choice.model)}`] : [],
+  ...choice.variant ? [`- variant: ${JSON.stringify(choice.variant)}`] : [],
   `- prompt: everything between the ${marker} START and ${marker} END lines at the end of this message, word for word, without those two lines`
 ];
 var pendingPlanCall = (sessionId, choice) => [
@@ -652,6 +691,7 @@ var pendingPlanCall = (sessionId, choice) => [
   `- sessionId: ${JSON.stringify(sessionId)}`,
   `- agent: ${JSON.stringify(choice.agent)}`,
   ...choice.model ? [`- model: ${JSON.stringify(choice.model)}`] : [],
+  ...choice.variant ? [`- variant: ${JSON.stringify(choice.variant)}`] : [],
   "- returnResult: true",
   "- prompt: everything between the PLAN PROMPT START and PLAN PROMPT END lines at the end of this message, word for word, without those two lines"
 ];
@@ -1190,6 +1230,11 @@ var SEARCH_ISSUES = `
     searchIssues(term: $term, first: 20, filter: $filter) { nodes { ${ISSUE_ROW} } }
   }
 `;
+var RECENT_ISSUES = `
+  query RecentIssues($filter: IssueFilter) {
+    issues(first: 8, filter: $filter, orderBy: updatedAt) { nodes { ${ISSUE_ROW} } }
+  }
+`;
 var PICKER_ROW = `
   id identifier title priority updatedAt url branchName
   state { ${STATE} }
@@ -1383,6 +1428,7 @@ var ALL_DOCUMENTS = {
   NOTIFICATIONS,
   REPO_ATTACHMENTS,
   SEARCH_ISSUES,
+  RECENT_ISSUES,
   SEARCH_PROJECTS,
   SEARCH_DOCUMENTS,
   DOCUMENTS,
@@ -1623,8 +1669,10 @@ var mapping = (raw) => {
     ...raw.finishSet === true ? { finishSet: true } : {},
     ...optional("buildAgent", text(raw.buildAgent, 64)),
     ...optional("buildModel", text(raw.buildModel, 200)),
+    ...optional("buildEffort", text(raw.buildEffort, 32)),
     ...optional("planAgent", text(raw.planAgent, 64)),
     ...optional("planModel", text(raw.planModel, 200)),
+    ...optional("planEffort", text(raw.planEffort, 32)),
     ...typeof raw.postPlan === "boolean" ? { postPlan: raw.postPlan } : {},
     ...raw.reviewMode === "off" || raw.reviewMode === "mr" || raw.reviewMode === "auto" ? { reviewMode: raw.reviewMode } : {},
     ...optional("aiReviewers", text(raw.aiReviewers, 200)),
@@ -1637,8 +1685,10 @@ var readDefaults = (raw) => {
   const defaults = {
     ...optional("planAgent", text(raw.planAgent, 64)),
     ...optional("planModel", text(raw.planModel, 200)),
+    ...optional("planEffort", text(raw.planEffort, 32)),
     ...optional("buildAgent", text(raw.buildAgent, 64)),
     ...optional("buildModel", text(raw.buildModel, 200)),
+    ...optional("buildEffort", text(raw.buildEffort, 32)),
     ...raw.reviewMode === "mr" || raw.reviewMode === "auto" ? { reviewMode: raw.reviewMode } : {},
     ...optional("aiReviewers", text(raw.aiReviewers, 200)),
     ...raw.finishComments === "draft" ? { finishComments: "draft" } : {},
@@ -2241,6 +2291,20 @@ var createApp = (deps) => {
       return { body: { ok: true, url: null } };
     }
   };
+  const postBranchExists = async (raw) => {
+    const body = parse(raw);
+    const directory = typeof body.directory === "string" ? body.directory.trim() : "";
+    const branch = typeof body.branch === "string" ? body.branch.trim().slice(0, 200) : "";
+    if (!directory.startsWith("/") || !branch)
+      return fail("Expected { directory, branch }.", 400);
+    if (!deps.branchExists)
+      return fail("This service cannot read git branches.", 501);
+    try {
+      return { body: { ok: true, exists: await deps.branchExists(directory, branch) } };
+    } catch {
+      return { body: { ok: true, exists: false } };
+    }
+  };
   const postWorktreeTitle = async (raw) => {
     const body = parse(raw);
     const identifier = typeof body.identifier === "string" ? body.identifier.trim().toUpperCase() : "";
@@ -2424,7 +2488,7 @@ var createApp = (deps) => {
         splitOut: handoffs.extras?.[sessionId]?.extras.issues.map((i) => i.title) ?? [],
         workflow: got.workflow
       };
-      const choice = sessionChoice("build", mapping, config.defaults, { model: body.model });
+      const choice = sessionChoice("build", mapping, config.defaults, { model: body.model, variant: body.variant });
       const lead = handoffs.builds[sessionId];
       if (lead?.role === "lead") {
         await host.sessions.send(sessionId, leadBuildPrompt({ ...input, choice }));
@@ -2479,7 +2543,7 @@ var createApp = (deps) => {
         repositories,
         scale: typeof body.scale === "string" ? body.scale : null
       };
-      const choice = sessionChoice("plan", mapping, config.defaults, { model: body.model });
+      const choice = sessionChoice("plan", mapping, config.defaults, { model: body.model, variant: body.variant });
       if (reuseSessionId) {
         const status = await host.sessions.status(reuseSessionId);
         if (status.status !== "idle")
@@ -2613,8 +2677,7 @@ var createApp = (deps) => {
         prompt,
         directory,
         title: `${identifier} coordinator`,
-        agent: choice.agent,
-        ...choice.model ? { model: choice.model } : {}
+        ...choice
       });
       for (const child of children) {
         if (!child.buildSessionId)
@@ -2694,6 +2757,16 @@ var createApp = (deps) => {
     return { status: 404, body: { message: "That Linear item is not cached. Open the Linear+ dashboard once so it is, or add a personal API key in Settings, Integrations." } };
   };
   const debugOn = () => store.exists(DEBUG_FLAG);
+  const notify = async (title, body, tag) => {
+    try {
+      await host.notify({
+        title: title.slice(0, 120),
+        ...body && body.trim() ? { body: body.trim().slice(0, 500) } : {},
+        ...tag ? { tag: tag.slice(0, 128) } : {},
+        showWhenFocused: false
+      });
+    } catch {}
+  };
   const handleEvent = async (request) => {
     const { event, content } = request;
     if (debugOn()) {
@@ -2723,6 +2796,23 @@ var createApp = (deps) => {
     const mapping = config.directories[folder];
     if (!mapping)
       return;
+    const sessionBuild = handoffs.builds[event.session.id];
+    const sessionIssues = [...linearIssuesOf(event.linked)];
+    if (sessionBuild && !sessionIssues.includes(sessionBuild.identifier))
+      sessionIssues.push(sessionBuild.identifier);
+    const sessionIdentifier = sessionBuild?.identifier ?? sessionIssues[sessionIssues.length - 1] ?? null;
+    if (event.type === "permission-asked" || event.type === "question-asked" || event.type === "turn-failed") {
+      if (sessionIdentifier) {
+        if (event.type === "permission-asked" && content?.type === "permission-asked") {
+          await notify(`${sessionIdentifier} needs permission`, content.message ?? content.action ?? content.sessionTitle, `linear-plus:${sessionIdentifier}`);
+        } else if (event.type === "question-asked" && content?.type === "question-asked") {
+          await notify(`${sessionIdentifier} has a question`, content.ask.title ?? content.sessionTitle, `linear-plus:${sessionIdentifier}`);
+        } else if (event.type === "turn-failed" && content?.type === "turn-failed") {
+          await notify(`${sessionIdentifier} stopped with an error`, content.error.message ?? content.sessionTitle, `linear-plus:${sessionIdentifier}`);
+        }
+      }
+      return;
+    }
     if (event.type === "session-created" || event.type === "turn-started") {
       rememberWorktree(directory, folder);
       if (now() - (refreshed.get(directory) ?? 0) > INSTRUCTIONS_STALE_MS) {
@@ -2743,6 +2833,11 @@ var createApp = (deps) => {
       return;
     const reply = content?.type === "turn-finished" ? withoutBlocks(content.reply) : "";
     const title = content?.sessionTitle ?? null;
+    if (role === "build") {
+      const firstLine = reply.split(`
+`).map((line) => line.trim()).find(Boolean) ?? title ?? "";
+      await notify(`${issues[issues.length - 1]} build finished a turn`, firstLine, `linear-plus:${issues[issues.length - 1]}:build`);
+    }
     const workflow = role !== "build" && content?.type === "turn-finished" ? parseWorkflowAssessment(content.reply) : null;
     if (workflow) {
       handoffs.workflow = Object.fromEntries(Object.entries({ ...handoffs.workflow ?? {}, [event.session.id]: workflow }).slice(-100));
@@ -2795,6 +2890,8 @@ var createApp = (deps) => {
     }
     if (role !== "build" && reply.trim() && (role !== "lead" || looksLikePlan(reply))) {
       const identifier = issues[issues.length - 1];
+      if (looksLikePlan(reply))
+        await notify(`Plan ready for ${identifier}`, title ?? `Open the plan in Linear+`, `linear-plus:${identifier}:plan`);
       const handoff = {
         id: handoffId(event.session.id, identifier),
         directory: folder,
@@ -2863,6 +2960,8 @@ var createApp = (deps) => {
         return await postSyncPlans(raw);
       if (path === "/repo-remote" && method === "POST")
         return await postRepoRemote(raw);
+      if (path === "/branch-exists" && method === "POST")
+        return await postBranchExists(raw);
       if (path === "/plans")
         return { body: { sessions: plansFor(query.get("identifier"), query.get("sessionId")) } };
       if (path === "/choices") {
@@ -3135,6 +3234,22 @@ var readGitRemote = async (directory) => {
   return await git2(directory, ["config", "--get", `remote.${first}.url`]) || null;
 };
 
+// src/service/git-branch.ts
+import { execFile as execFile3 } from "node:child_process";
+import { promisify as promisify3 } from "node:util";
+var run3 = promisify3(execFile3);
+var localBranchExists = async (directory, branch) => {
+  const name = branch.trim().replace(/^refs\/heads\//i, "");
+  if (!directory.startsWith("/") || !name)
+    return false;
+  try {
+    await run3("git", ["-C", directory, "show-ref", "--verify", "--quiet", `refs/heads/${name}`], { timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 // src/service/main.ts
 var token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 var dataDir = process.env.OPENCHAMBER_SERVICE_DATA_DIR || path3.join(os.homedir(), ".openchamber-linear");
@@ -3167,6 +3282,7 @@ var app = createApp({
   gqlFor: (key) => createGql(key),
   titleWorktree: setWorktreeTitle,
   readRemote: readGitRemote,
+  branchExists: localBranchExists,
   log: (line) => {
     console.error(`[linear] ${line}`);
   }

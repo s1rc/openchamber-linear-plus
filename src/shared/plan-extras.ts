@@ -11,6 +11,10 @@ const TITLE_MAX = 200;
 const DESCRIPTION_MAX = 8_000;
 
 export type WorkItemRelationship = 'child' | 'related' | 'blocks' | 'blockedBy';
+
+/** The short label of a proposed work item's relationship, for a list. */
+export const relationshipLabel = (relationship: WorkItemRelationship | undefined): string =>
+  relationship === 'child' ? 'Child issue' : relationship === 'blocks' ? 'Blocks' : relationship === 'blockedBy' ? 'Blocked by' : 'Related follow-up';
 export type ExtraIssue = {
   title: string;
   description: string;
@@ -137,6 +141,11 @@ export const isExtrasState = (value: unknown): value is ExtrasState => {
   return ['sessionId', 'identifier', 'directory', 'sessionTitle', 'state'].every((k) => typeof row[k] === 'string')
     && typeof row.extras === 'object' && row.extras !== null && Array.isArray((row.extras as PlanExtras).issues);
 };
+
+/** Whether the plan proposed work items that still need review: pending, failed, or a claim old enough to take over. */
+export const hasReviewableWorkItems = (state: ExtrasState, now = Date.now()): boolean =>
+  state.extras.issues.length > 0
+  && (state.state === 'pending' || state.state === 'failed' || (state.state === 'claimed' && now - (state.claimedAt ?? 0) > CLAIM_STALE_MS));
 
 /** "Estimate M set, created ENG-40 and ENG-41", for a toast and the Work Status line. */
 export const extrasSummary = (state: Pick<ExtrasState, 'identifier' | 'estimateSet' | 'created'>, label: (value: number) => string): string => {

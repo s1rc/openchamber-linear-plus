@@ -8,7 +8,7 @@ import type { IssueInput, TeamChoice } from '../../shared/moves.ts';
 import type { IssueRow } from '../../shared/types.ts';
 import { useWorkspace } from '../../shared/workspace.ts';
 import { moveIssueToTeam, writeErrorText } from '../../shared/writes.ts';
-import { Modal } from './modal.tsx';
+import { Modal } from '../../shared/modal.tsx';
 
 type Props = {
   issue: IssueRow;

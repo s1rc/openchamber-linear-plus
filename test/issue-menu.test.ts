@@ -163,6 +163,21 @@ describe('issueMenu', () => {
     expect(find(sections, 'mark-as:duplicate').action).toMatchObject({ relation: { type: 'duplicate' } });
   });
 
+  test('Mark as offers Parent of and Sub-issue of beside the relations, in Linear\'s order', () => {
+    const markAs = find(issueMenu(issue(), data()), 'mark-as');
+    expect(markAs.children!.map((c) => [c.id, c.label])).toEqual([
+      ['mark-as:parent-of', 'Parent of...'],
+      ['mark-as:subissue-of', 'Sub-issue of...'],
+      ['mark-as:related', 'Related to...'],
+      ['mark-as:blocked', 'Blocked by...'],
+      ['mark-as:blocking', 'Blocking...'],
+      ['mark-as:duplicate', 'Duplicate of...'],
+      ['mark-as:similar', 'Similar to...'],
+    ]);
+    expect(markAs.children!.find((c) => c.id === 'mark-as:parent-of')!.action).toEqual({ kind: 'prompt', prompt: 'add-subissue' });
+    expect(markAs.children!.find((c) => c.id === 'mark-as:subissue-of')!.action).toEqual({ kind: 'prompt', prompt: 'convert-subissue' });
+  });
+
   test('remove lists the parent and each blocked or blocking issue, never property shortcuts', () => {
     const blocked = { id: 'i2', identifier: 'NIL-2', title: 'Prerequisite', url: 'https://linear.app/acme/issue/NIL-2', state: STATES[1]! };
     const blocking = { id: 'i3', identifier: 'NIL-3', title: 'Dependent', url: 'https://linear.app/acme/issue/NIL-3', state: STATES[1]! };

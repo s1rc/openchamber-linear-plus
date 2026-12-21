@@ -23,7 +23,7 @@ import type { TitleResult, TitleWorktree } from './worktree-title.ts';
 export type Reply = { status?: number; body: unknown; after?: () => void };
 
 export type Deps = {
-  host: Pick<ServiceHost, 'setInstructions' | 'readSettings' | 'sessions'>;
+  host: Pick<ServiceHost, 'setInstructions' | 'readSettings' | 'sessions' | 'notify'>;
   store: Store;
   read: ReadText;
   now: () => number;
@@ -35,6 +35,8 @@ export type Deps = {
   titleWorktree?: TitleWorktree;
   /** Reads a repository's remote for a project whose folder is not open. Absent in tests. */
   readRemote?: (directory: string) => Promise<string | null>;
+  /** Whether a repository already has a local branch, so a new worktree on that name would be refused. */
+  branchExists?: (directory: string, branch: string) => Promise<boolean>;
   log?: (line: string) => void;
 };
 
@@ -353,6 +355,20 @@ export const createApp = (deps: Deps) => {
     }
   };
 
+  /** Whether the repository at `directory` already has a local branch named `branch`. */
+  const postBranchExists = async (raw: string): Promise<Reply> => {
+    const body = parse(raw);
+    const directory = typeof body.directory === 'string' ? body.directory.trim() : '';
+    const branch = typeof body.branch === 'string' ? body.branch.trim().slice(0, 200) : '';
+    if (!directory.startsWith('/') || !branch) return fail('Expected { directory, branch }.', 400);
+    if (!deps.branchExists) return fail('This service cannot read git branches.', 501);
+    try {
+      return { body: { ok: true, exists: await deps.branchExists(directory, branch) } };
+    } catch {
+      return { body: { ok: true, exists: false } };
+    }
+  };
+
   // ---- worktree titles
 
   /** Names an issue's worktree after it: `directory` when a frame has it, else the worktree its branch is in. */
@@ -546,7 +562,7 @@ export const createApp = (deps: Deps) => {
         splitOut: handoffs.extras?.[sessionId]?.extras.issues.map((i) => i.title) ?? [],
         workflow: got.workflow,
       };
-      const choice = sessionChoice('build', mapping, config.defaults, { model: body.model });
+      const choice = sessionChoice('build', mapping, config.defaults, { model: body.model, variant: body.variant });
       const lead = handoffs.builds[sessionId];
       if (lead?.role === 'lead') {
         // The lead hands the build to a child of its own; the lead stays the session to open.
@@ -611,7 +627,7 @@ export const createApp = (deps: Deps) => {
         repositories,
         scale: typeof body.scale === 'string' ? body.scale : null,
       };
-      const choice = sessionChoice('plan', mapping, config.defaults, { model: body.model });
+      const choice = sessionChoice('plan', mapping, config.defaults, { model: body.model, variant: body.variant });
       if (reuseSessionId) {
         // The empty session that made a prepared worktree can carry the plan itself. The host keeps that session's
         // current agent and model on send; only a newly started session can take the folder's plan choice.
@@ -739,8 +755,7 @@ export const createApp = (deps: Deps) => {
         prompt,
         directory,
         title: `${identifier} coordinator`,
-        agent: choice.agent,
-        ...(choice.model ? { model: choice.model } : {}),
+        ...choice,
       });
       // Adopted builds are not children of the coordinator, so their answers never reach it. Wake it when one
       // finishes a turn instead.
@@ -831,6 +846,20 @@ export const createApp = (deps: Deps) => {
 
   const debugOn = () => store.exists(DEBUG_FLAG);
 
+  /** A host notification for plan/build/turn events, when the user enabled them for Linear+. Never throws. */
+  const notify = async (title: string, body?: string | null, tag?: string) => {
+    try {
+      await host.notify({
+        title: title.slice(0, 120),
+        ...(body && body.trim() ? { body: body.trim().slice(0, 500) } : {}),
+        ...(tag ? { tag: tag.slice(0, 128) } : {}),
+        showWhenFocused: false,
+      });
+    } catch {
+      // Notifications are best effort: a refused grant or host error must not break the event handler.
+    }
+  };
+
   const handleEvent = async (request: GuestSessionEventRequest): Promise<void> => {
     const { event, content } = request;
     if (debugOn()) {
@@ -856,6 +885,23 @@ export const createApp = (deps: Deps) => {
     const mapping: MappingConfig | undefined = config.directories[folder];
     if (!mapping) return;
 
+    const sessionBuild = handoffs.builds[event.session.id];
+    const sessionIssues = [...linearIssuesOf(event.linked)];
+    if (sessionBuild && !sessionIssues.includes(sessionBuild.identifier)) sessionIssues.push(sessionBuild.identifier);
+    const sessionIdentifier = sessionBuild?.identifier ?? sessionIssues[sessionIssues.length - 1] ?? null;
+    if (event.type === 'permission-asked' || event.type === 'question-asked' || event.type === 'turn-failed') {
+      if (sessionIdentifier) {
+        if (event.type === 'permission-asked' && content?.type === 'permission-asked') {
+          await notify(`${sessionIdentifier} needs permission`, content.message ?? content.action ?? content.sessionTitle, `linear-plus:${sessionIdentifier}`);
+        } else if (event.type === 'question-asked' && content?.type === 'question-asked') {
+          await notify(`${sessionIdentifier} has a question`, content.ask.title ?? content.sessionTitle, `linear-plus:${sessionIdentifier}`);
+        } else if (event.type === 'turn-failed' && content?.type === 'turn-failed') {
+          await notify(`${sessionIdentifier} stopped with an error`, content.error.message ?? content.sessionTitle, `linear-plus:${sessionIdentifier}`);
+        }
+      }
+      return;
+    }
+
     if (event.type === 'session-created' || event.type === 'turn-started') {
       rememberWorktree(directory, folder);
       if (now() - (refreshed.get(directory) ?? 0) > INSTRUCTIONS_STALE_MS) {
@@ -874,6 +920,10 @@ export const createApp = (deps: Deps) => {
     if (!issues.length) return;
     const reply = content?.type === 'turn-finished' ? withoutBlocks(content.reply) : '';
     const title = content?.sessionTitle ?? null;
+    if (role === 'build') {
+      const firstLine = reply.split('\n').map((line) => line.trim()).find(Boolean) ?? title ?? '';
+      await notify(`${issues[issues.length - 1]} build finished a turn`, firstLine, `linear-plus:${issues[issues.length - 1]}:build`);
+    }
     const workflow = role !== 'build' && content?.type === 'turn-finished' ? parseWorkflowAssessment(content.reply) : null;
     if (workflow) {
       handoffs.workflow = Object.fromEntries(Object.entries({ ...(handoffs.workflow ?? {}), [event.session.id]: workflow }).slice(-100));
@@ -933,6 +983,7 @@ export const createApp = (deps: Deps) => {
 
     if (role !== 'build' && reply.trim() && (role !== 'lead' || looksLikePlan(reply))) {
       const identifier = issues[issues.length - 1]!;
+      if (looksLikePlan(reply)) await notify(`Plan ready for ${identifier}`, title ?? `Open the plan in Linear+`, `linear-plus:${identifier}:plan`);
       const handoff: Handoff = {
         id: handoffId(event.session.id, identifier),
         directory: folder,
@@ -987,6 +1038,7 @@ export const createApp = (deps: Deps) => {
       if (path === '/coordinate' && method === 'POST') return await startCoordinate(raw);
       if (path === '/sync-plans' && method === 'POST') return await postSyncPlans(raw);
       if (path === '/repo-remote' && method === 'POST') return await postRepoRemote(raw);
+      if (path === '/branch-exists' && method === 'POST') return await postBranchExists(raw);
       if (path === '/plans') return { body: { sessions: plansFor(query.get('identifier'), query.get('sessionId')) } };
       if (path === '/choices') {
         const folder = mappedFor(query.get('directory'));

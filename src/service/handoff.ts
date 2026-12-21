@@ -70,16 +70,16 @@ export const reviewSteps = (mode: ReviewMode, identifier: string, reviewers: str
   const names = reviewerNames(reviewers);
   const who = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]!;
   const open = mode === 'auto'
-    ? `2. Commit with a message that starts with ${identifier}, push this branch, and open a merge request (or pull request) assigned to me, with a title that starts with "${identifier}:" and a link to the Linear issue. I authorize these three steps.`
-    : '2. Commit, push and open the merge request the way you normally offer them: show me those options and wait for my choice. Once the merge request exists, keep going without asking except for the review-request, decision and merge cards below.';
+    ? `2. Commit with a message that starts with ${identifier}, push this branch, and open a merge request (or pull request) assigned to me, with a title that starts with "${identifier}:" and a link to the Linear issue. In the merge request description, write Closes ${identifier} only when this merge request completes the whole issue. When the plan has more than one merge request, or work remains after this one, write Refs ${identifier} instead (or Part of ${identifier}), so merging it does not move the issue to a finished status. I authorize these three steps.`
+    : `2. Commit, push and open the merge request the way you normally offer them: show me those options and wait for my choice. Once the merge request exists, keep going without asking except for the review-request, decision and merge cards below. In the merge request description, write Closes ${identifier} only when this merge request completes the whole issue; otherwise write Refs ${identifier} (or Part of ${identifier}), so merging it does not move the issue to a finished status.`;
   return [
     'Implement this plan now. Follow its steps in order, then finish the work in these steps:',
     '',
-    '1. Run the project\'s tests and linters, and fix what fails.',
+    '1. Run the project\'s tests and linters, and fix what fails. Before committing, check whether the CodeRabbit CLI is usable: when `command -v coderabbit` succeeds and `coderabbit auth status` reports it is signed in, run `coderabbit review --agent` on the changes and fix its actionable findings locally. Do not install or sign in to it, and skip this step without asking when it is absent or not signed in.',
     open,
-    '3. Watch the merge request\'s pipeline until it passes or fails: check it about once a minute with a short sleep, for at most 20 minutes. Fix failures you caused, push, and watch again.',
-    `4. Read every unresolved review comment written by ${who} (AI reviewers) on the merge request. Match the configured name or the bot account's username; CodeRabbit can use an instance-specific bot account. For each comment, fix it, or if you disagree, say why in a reply. You may reply to and resolve the threads those AI reviewers started, and only those: do not reply to, resolve or edit anyone else's threads.`,
-    `5. After each push, wait up to 15 minutes for ${who} and the pipeline to run again, then handle any new AI comments the same way. A reviewer that answers "Review finished", "already reviewed" or that it does not re-review already reviewed commits has nothing new for this push: stop asking it, treat its threads as done, and go on. Do not post a review command on your own; a reviewer that reviews on push already has it, and repeating the plain review command is a no-op when there are no new commits. If I ask for a re-review, use the reviewer's full-review command, which re-reads every commit: for CodeRabbit that is @coderabbitai full review, and when its comments come from an instance bot account, that account's username instead. If a reviewer stays silent, say so in your final message instead of requesting it. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
+    '3. Watch the merge request\'s pipeline until it passes or fails: check every 15 seconds with short sleeps, for at most 20 minutes. Stop watching as soon as it finishes. Fix failures you caused, push, and watch again.',
+    `4. Read every unresolved review comment written by ${who} (AI reviewers) on the merge request. Match the configured name or the bot account's username; CodeRabbit can use an instance-specific bot account. Collect every comment from the completed review and fix them in one batch rather than pushing after each comment. For each comment, fix it, or if you disagree, say why in a reply. You may reply to and resolve the threads those AI reviewers started, and only those: do not reply to, resolve or edit anyone else's threads.`,
+    `5. After each push, watch the pipeline and every AI reviewer in the same polling loop: check them every 15 seconds with short sleeps, for at most 15 minutes, and handle each one as soon as it finishes rather than waiting for the others first. Stop waiting for a reviewer as soon as its review finishes, its review check completes, or its latest comment says "Review finished", "already reviewed" or that it does not re-review already reviewed commits; handle its new comments at once and do not wait out the rest of the timeout. A reviewer that gives one of those answers has nothing new for this push: stop asking it, treat its threads as done, and go on. If a reviewer says reviews are paused, comment @coderabbitai resume once and keep polling; for an instance bot account use that account's username instead. If one reports a rate limit or usage limit, stop waiting for it and report that in your final message. A reviewer that stays silent gets no request from you: say so in your final message instead of requesting it. Do not post a review command on your own; a reviewer that reviews on push already has it, and repeating the plain review command is a no-op when there are no new commits. If I ask for a re-review, use the reviewer's full-review command, which re-reads every commit: for CodeRabbit that is @coderabbitai full review, and when its comments come from an instance bot account, that account's username instead. Never push while a review is still running: a push supersedes the running review and wastes a review. Fix every new comment from that round in one batch, push once, then poll again. Repeat until the pipeline is green and no AI thread is unresolved, at most 5 rounds.`,
     '6. If a comment needs a decision from me, ask me. When I answer, apply it, push, and go back to step 5: close out any new AI comments before you finish. Never finish while an AI comment is unresolved without telling me why.',
     '7. When the pipeline is green and no AI thread is unresolved, read the merge request\'s approval rules and merge status. If any required approval is outstanding, watch the merge request for changes and check again when it changes. Optional approvals never block. Do not offer a merge while a required approval is outstanding.',
     '8. When every required approval is satisfied (zero required approvals counts) and the merge request is mergeable, stop watching and show me one card with "Merge" and "Cancel". Do not merge unless I click Merge; that click authorizes the merge. Cancel leaves the merge request unmerged. If it is not mergeable, report the blocker instead of showing the card. Finish with one message: the merge request link, pipeline status, approval and merge state, a list of the AI comments you fixed, replied to or left for me, and any reviewer that stayed silent.',
@@ -97,23 +97,32 @@ export const cleanAgent = (value: string | undefined, fallback = 'build'): strin
   return text && /^[A-Za-z0-9._-]{1,64}$/.test(text) ? text : fallback;
 };
 
+/** An OpenCode model variant id such as low, medium, high, xhigh or max. */
+export const cleanVariant = (value: string | undefined): string | undefined => {
+  const text = value?.trim().toLowerCase();
+  return text && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(text) ? text : undefined;
+};
+
 /**
- * The agent and model a plan or build session starts with: the folder's own choice, else the one set for every
- * folder, else `plan` or `build` on the host's default model. A one-off override from the click wins over both.
+ * The agent, model and effort a plan or build session starts with: the folder's own choice, else the one set for
+ * every folder, else `plan` or `build` on the host's default model and effort. A one-off override from the click
+ * wins over both.
  */
 export const sessionChoice = (
   role: 'plan' | 'build',
-  folder: { planAgent?: string; planModel?: string; buildAgent?: string; buildModel?: string } | undefined,
+  folder: { planAgent?: string; planModel?: string; planEffort?: string; buildAgent?: string; buildModel?: string; buildEffort?: string } | undefined,
   defaults: AgentDefaults | undefined,
-  override: { agent?: unknown; model?: unknown } = {},
-): { agent: string; model?: string } => {
+  override: { agent?: unknown; model?: unknown; variant?: unknown } = {},
+): { agent: string; model?: string; variant?: string } => {
   const agentKey = role === 'plan' ? 'planAgent' : 'buildAgent';
   const modelKey = role === 'plan' ? 'planModel' : 'buildModel';
+  const effortKey = role === 'plan' ? 'planEffort' : 'buildEffort';
   const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
   // The first value that is usable wins, so a bad folder value falls back to the one for every folder.
   const agent = [override.agent, folder?.[agentKey], defaults?.[agentKey]].map((v) => text(v)?.trim()).find((v) => v && cleanAgent(v, '') === v) ?? role;
   const model = [override.model, folder?.[modelKey], defaults?.[modelKey]].map((v) => cleanModel(text(v))).find(Boolean);
-  return model ? { agent, model } : { agent };
+  const variant = [override.variant, folder?.[effortKey], defaults?.[effortKey]].map((v) => cleanVariant(text(v))).find(Boolean);
+  return { agent, ...(model ? { model } : {}), ...(variant ? { variant } : {}) };
 };
 
 /**
@@ -188,7 +197,12 @@ export const planPrompt = (input: PlanPromptInput): string => {
     '---',
     '',
     'Read the code you need, then write a plan: what to change and where, in order, how to test it, and the risks.',
+    'Begin the plan with a "Target repository:" line naming the repository the plan changes as `host/group/repository`; a plan that changes several repositories names each on its own line. Use the confirmed repository from the repository scope when there is one.',
     '',
+    ...(input.repositories?.length ? [
+      'Give every split-out work item its own target repository in the linear-plan block too.',
+      '',
+    ] : []),
     ...(input.repositories?.length ? [
       `Repository scope: ${input.repositories.map((repo) => `${repo.name} (${repo.confirmed ? 'confirmed' : 'possible'})`).join(', ')}.`,
       'Write one coordinating plan for this scope. For every repository, name the target directory or files, the exact changes, execution order and dependencies, validation and rollback, and whether an MR is expected. Keep shared coordination and cross-repository checks separate from the repository sections.',
@@ -213,8 +227,8 @@ export const planPrompt = (input: PlanPromptInput): string => {
   ].join('\n');
 };
 
-/** The agent and model a lead gives one of its child sessions. */
-export type ChildChoice = { agent: string; model?: string };
+/** The agent, model and effort a lead gives one of its child sessions. */
+export type ChildChoice = { agent: string; model?: string; variant?: string };
 
 /** The `session.create` call a lead makes for a child, with the child's prompt between two marker lines. */
 const childCall = (directory: string, title: string, choice: ChildChoice, marker: string): string[] => [
@@ -224,6 +238,7 @@ const childCall = (directory: string, title: string, choice: ChildChoice, marker
   `- title: ${JSON.stringify(title)}`,
   `- agent: ${JSON.stringify(choice.agent)}`,
   ...(choice.model ? [`- model: ${JSON.stringify(choice.model)}`] : []),
+  ...(choice.variant ? [`- variant: ${JSON.stringify(choice.variant)}`] : []),
   `- prompt: everything between the ${marker} START and ${marker} END lines at the end of this message, word for word, without those two lines`,
 ];
 
@@ -233,6 +248,7 @@ const pendingPlanCall = (sessionId: string, choice: ChildChoice): string[] => [
   `- sessionId: ${JSON.stringify(sessionId)}`,
   `- agent: ${JSON.stringify(choice.agent)}`,
   ...(choice.model ? [`- model: ${JSON.stringify(choice.model)}`] : []),
+  ...(choice.variant ? [`- variant: ${JSON.stringify(choice.variant)}`] : []),
   '- returnResult: true',
   '- prompt: everything between the PLAN PROMPT START and PLAN PROMPT END lines at the end of this message, word for word, without those two lines',
 ];

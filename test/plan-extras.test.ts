@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { extraDescription, extrasSummary, parsePlanExtras, scaleText, snapEstimate, withoutExtras } from '../src/shared/plan-extras.ts';
+import { extraDescription, extrasSummary, hasReviewableWorkItems, parsePlanExtras, scaleText, snapEstimate, withoutExtras, type ExtrasState } from '../src/shared/plan-extras.ts';
 
 const block = (json: string) => `## Plan\n1. Do it\n\n\`\`\`linear-plan\n${json}\n\`\`\`\n\n\`\`\`openui-lang\nroot = Stack([card])\n\`\`\``;
 
@@ -60,5 +60,18 @@ describe('the rest', () => {
     const label = (v: number) => (v === 3 ? 'M' : String(v));
     expect(extrasSummary({ identifier: 'ENG-5', estimateSet: 3, created: ['ENG-6', 'ENG-7'] }, label)).toBe('set the estimate of ENG-5 to M; created ENG-6 and ENG-7 for ENG-5');
     expect(extrasSummary({ identifier: 'ENG-5', estimateSet: null, created: [] }, label)).toBe('nothing to change on ENG-5');
+  });
+
+  test('hasReviewableWorkItems opens the review for pending, failed and stale claimed items, never for empty or done ones', () => {
+    const state = (over: Partial<ExtrasState>): ExtrasState => ({
+      sessionId: 's', identifier: 'ENG-5', directory: '/work/a', sessionTitle: 'ENG-5 plan', at: 0,
+      extras: { estimate: 1, issues: [{ title: 'T', description: '', estimate: 1 }] }, state: 'pending', ...over,
+    });
+    expect(hasReviewableWorkItems(state({}), 0)).toBe(true);
+    expect(hasReviewableWorkItems(state({ state: 'failed' }), 0)).toBe(true);
+    expect(hasReviewableWorkItems(state({ state: 'done' }), 0)).toBe(false);
+    expect(hasReviewableWorkItems(state({ state: 'claimed', claimedAt: 0 }), 60_000)).toBe(false);
+    expect(hasReviewableWorkItems(state({ state: 'claimed', claimedAt: 0 }), 120_001)).toBe(true);
+    expect(hasReviewableWorkItems(state({ extras: { estimate: null, issues: [] } }), 0)).toBe(false);
   });
 });

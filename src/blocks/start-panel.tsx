@@ -40,6 +40,7 @@ export const StartPanel = ({ issue, plan, onClose }: { issue: IssueRow; plan?: b
   const directory = useReady()?.directory ?? null;
   const choice = useMoveChoice(plan ? 'plan' : 'session', detail, lastState, allowMove);
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
 
   useEffect(() => {
     let live = true;
@@ -80,7 +81,7 @@ export const StartPanel = ({ issue, plan, onClose }: { issue: IssueRow; plan?: b
     setBusy(true);
     setError(null);
     try {
-      const outcome = await (plan ? startPlanFor : startSessionFor)(detail, { worktree, move: choice.move, existing, branch, state: choice.selected, directoryHint: directory, ...(plan && model ? { model } : {}), ...(plan && lead !== null ? { lead, existingSession: madeSession } : {}) });
+      const outcome = await (plan ? startPlanFor : startSessionFor)(detail, { worktree, move: choice.move, existing, branch, state: choice.selected, directoryHint: directory, ...(plan && model ? { model } : {}), ...(plan && effort ? { variant: effort } : {}), ...(plan && lead !== null ? { lead, existingSession: madeSession } : {}) });
       if (!outcome.started) {
         setMade(outcome.directory);
         setMadeSession(outcome.session ?? null);
@@ -125,7 +126,7 @@ export const StartPanel = ({ issue, plan, onClose }: { issue: IssueRow; plan?: b
         onChange={setWorktree}
       />
       <MoveRow choice={choice} disabled={busy} />
-      {plan && <ModelPick role="plan" directory={directory} value={model} onChange={setModel} disabled={busy} />}
+      {plan && <ModelPick role="plan" directory={directory} value={model} onChange={setModel} effort={effort} onEffortChange={setEffort} disabled={busy} />}
       <div class="sui-row">
         <Button label={busy ? 'Starting...' : made ? 'Retry in That Worktree' : found ? 'Start in That Worktree' : plan ? 'Start Plan' : 'Start Session'} size="sm" disabled={busy} onClick={() => { void start(); }} />
         <Button label="Cancel" variant="ghost" size="sm" disabled={busy} onClick={onClose} />

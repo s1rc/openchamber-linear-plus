@@ -14,7 +14,7 @@ import {
 } from '../../shared/writes.ts';
 import { CreateIssueDialog } from './create-issue.tsx';
 import { IssueSearchDialog } from './issue-search-dialog.tsx';
-import { Modal } from './modal.tsx';
+import { Modal } from '../../shared/modal.tsx';
 import { save } from './property-editors.tsx';
 
 const NONE = '__none__';
@@ -303,6 +303,21 @@ const SubissueDialog = ({ issue, onClose }: Props) => {
   return <IssueSearchDialog issue={issue} title={`Make ${issue.identifier} a sub-issue of`} placeholder="Search for a parent issue" busy={busy} onClose={onClose} onChoose={(parent) => { void choose(parent); }} />;
 };
 
+/** Parent of...: picks an issue to make a sub-issue of this one. */
+const AddSubissueDialog = ({ issue, onClose }: Props) => {
+  const [busy, setBusy] = useState(false);
+  const choose = async (child: IssueRow) => {
+    if (busy) return;
+    setBusy(true);
+    const ok = await save(child, { input: { parentId: issue.id }, patch: { parent: { id: issue.id, identifier: issue.identifier, title: issue.title } } });
+    if (ok) {
+      await toast(host, 'success', `${child.identifier} is now a sub-issue of ${issue.identifier}`);
+      onClose();
+    } else setBusy(false);
+  };
+  return <IssueSearchDialog issue={issue} title={`Add a sub-issue to ${issue.identifier}`} placeholder="Search for issue to add as a sub-issue" busy={busy} onClose={onClose} onChoose={(child) => { void choose(child); }} />;
+};
+
 export const IssueActionDialog = ({ issue, prompt, onClose, onOpen }: Props & { prompt: IssuePrompt }) => {
   switch (prompt) {
     case 'rename': return <RenameDialog issue={issue} onClose={onClose} onOpen={onOpen} />;
@@ -315,6 +330,7 @@ export const IssueActionDialog = ({ issue, prompt, onClose, onOpen }: Props & { 
     case 'copy': return <CopyDialog issue={issue} onClose={onClose} onOpen={onOpen} />;
     case 'convert-project': return <ConvertProjectDialog issue={issue} onClose={onClose} onOpen={onOpen} />;
     case 'convert-subissue': return <SubissueDialog issue={issue} onClose={onClose} onOpen={onOpen} />;
+    case 'add-subissue': return <AddSubissueDialog issue={issue} onClose={onClose} onOpen={onOpen} />;
     case 'suggestions':
       return <IssueSearchDialog issue={issue} title={`Suggestions for ${issue.identifier}`} initialQuery={issue.title} placeholder="Search for similar issues" semantic onClose={onClose} onChoose={(other) => { onOpen(other); onClose(); }} />;
     default: return null;

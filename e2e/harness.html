@@ -28,6 +28,9 @@
       const session = q.get('session') ? JSON.parse(q.get('session')) : null;
       const sessions = JSON.parse(q.get('sessions') || '[]');
       const files = JSON.parse(q.get('files') || '{}');
+      const workflows = q.get('workflows') === '1';
+      const modelPicker = q.get('modelPicker') === '1';
+      const pickedModel = q.get('pickedModel') ? JSON.parse(q.get('pickedModel')) : null;
       window.__log = [];
       const dark = mode === 'dark';
       const tokens = {
@@ -43,7 +46,7 @@
       const send = (m) => f.contentWindow.postMessage({ channel: 'openchamber.sdk', v: 1, ...m }, '*');
       const ready = () => send({ type: 'ready', payload: {
         theme: { mode, tokens }, locale: 'en', directory: dir, session, surface: block ? 'block' : surface,
-        connection: { connected, account: connected ? 'demo' : '' }, settings: {}, item, ...(block ? { block } : {}), features: {},
+        connection: { connected, account: connected ? 'demo' : '' }, settings: {}, item, ...(block ? { block } : {}), features: modelPicker ? { modelPicker: true } : {},
       } });
       window.addEventListener('message', async (e) => {
         if (e.source !== f.contentWindow) return;
@@ -56,6 +59,25 @@
         if (m.type === 'service-request' || m.type === 'request') {
           const r = await fetch(`/${m.type === 'request' ? 'req' : 'svc'}?fx=${encodeURIComponent(fx)}`, { method: 'POST', body: JSON.stringify(m.payload) }).then((x) => x.json());
           if (r.code && r.status === undefined) fail(r.error || 'failed', r.code); else ok(r);
+          return;
+        }
+        if (m.type === 'pick-model') {
+          ok({ model: pickedModel });
+          return;
+        }
+        if (m.type === 'workflow-runs-subscribe') {
+          const sessionId = m.payload?.sessionId;
+          ok();
+          if (workflows) {
+            send({ type: 'workflow-runs', payload: {
+              subscriptionId: m.payload.subscriptionId,
+              snapshot: { kind: 'workflow-runs', sessionId, state: 'ready', runsTotal: 1, complete: true, runs: [{
+                id: 'run-1', sessionId, name: 'Roll out fix', description: 'Roll out the fix to staging', state: 'running', attempt: 1,
+                createdAt: 1, startedAt: 2, endedAt: null, currentPhase: 'Verify', phases: ['Build', 'Verify'], agentsTotal: 2,
+                agents: [{ index: 0, phase: 'Build', state: 'completed', sessionId: null, startedAt: 1, endedAt: 2 }],
+              }] },
+            } });
+          }
           return;
         }
         if (m.type === 'start-session') {

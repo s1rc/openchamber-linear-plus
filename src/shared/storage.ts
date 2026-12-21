@@ -24,10 +24,14 @@ export type Mapping = {
   buildAgent?: string;
   /** `provider/model` for the build session; empty means the host's default. */
   buildModel?: string;
+  /** Effort level for the build session; empty means the model's default. */
+  buildEffort?: string;
   /** The agent Start plan starts; empty means `plan`. */
   planAgent?: string;
   /** `provider/model` for the plan session; empty means the host's default. */
   planModel?: string;
+  /** Effort level for the plan session; empty means the model's default. */
+  planEffort?: string;
   /** Start build adds the plan to the issue's description first. Empty follows the setting for every folder. */
   postPlan?: boolean;
   /**
@@ -198,11 +202,11 @@ export const getLastView = (placeKey: string) => get<string>(`view:${placeKey}`)
 
 /** Settings for every folder: the plan and build agent and model, the build's last steps, finish comments. A pinned folder's own choice wins over these. */
 export type AgentDefaults = {
-  planAgent?: string; planModel?: string; buildAgent?: string; buildModel?: string;
+  planAgent?: string; planModel?: string; planEffort?: string; buildAgent?: string; buildModel?: string; buildEffort?: string;
   reviewMode?: 'mr' | 'auto'; aiReviewers?: string; finishComments?: 'draft'; postPlan?: true;
 };
 
-const AGENT_KEYS = ['planAgent', 'planModel', 'buildAgent', 'buildModel', 'aiReviewers'] as const;
+const AGENT_KEYS = ['planAgent', 'planModel', 'planEffort', 'buildAgent', 'buildModel', 'buildEffort', 'aiReviewers'] as const;
 
 export const getAgentDefaults = async (): Promise<AgentDefaults> => {
   const value = await get<Record<string, unknown>>('pref:agents');

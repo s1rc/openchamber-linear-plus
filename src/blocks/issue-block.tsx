@@ -45,11 +45,11 @@ const IssueCard = ({ issue }: { issue: IssueRow }) => {
           <Button label="Open in Linear" variant="outline" size="sm" onClick={() => { void host.openUrl(issue.url); }} />
           <Button label="Start Session" variant="outline" size="sm" disabled={panel === 'session'} onClick={() => setPanel('session')} />
           <Button label="Plan" variant="outline" size="sm" disabled={panel === 'plan'} onClick={() => setPanel('plan')} />
-          <PlanActions identifier={issue.identifier} source={source} size="sm" building={panel === 'build'} onBuild={() => setPanel('build')} />
+          <PlanActions identifier={issue.identifier} source={source} size="sm" inline building={panel === 'build'} onBuild={() => setPanel('build')} />
         </div>
         {(panel === 'session' || panel === 'plan') && <StartPanel issue={issue} plan={panel === 'plan'} onClose={() => setPanel(null)} />}
         {panel === 'build' && source && (
-          <div class="lin-block-start"><BuildPanel identifier={issue.identifier} source={source} onClose={() => setPanel(null)} /></div>
+          <div class="lin-block-start"><BuildPanel identifier={issue.identifier} source={source} inline onClose={() => setPanel(null)} /></div>
         )}
       </Card>
       {menu && <IssueMenu issue={issue} x={menu.x} y={menu.y} propertiesOnly onClose={() => setMenu(null)} />}

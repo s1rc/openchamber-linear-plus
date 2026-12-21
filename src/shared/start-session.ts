@@ -1,4 +1,5 @@
 // Starts an OpenChamber session from a Linear issue. Shared by the dashboard's dialog and the Work Status section.
+import { api } from '@openchamber-ext/shared-ui';
 import { host } from './host.ts';
 import { issueContext } from './issue-context.ts';
 import { requestPlan } from './handoff.ts';
@@ -27,6 +28,8 @@ export type StartOptions = {
   directoryHint?: string | null;
   /** Start plan: `provider/model` for this plan only, instead of the one in Settings. */
   model?: string;
+  /** Start plan: effort level for this plan only, instead of the one in Settings. */
+  variant?: string;
   /** Start plan: run it under a lead session. Without it, the setting in Settings decides. */
   lead?: boolean;
   /** Start plan: reuse an unfinished session in `existing`. With `lead`, that session is the lead instead. */
@@ -141,6 +144,7 @@ export const startPlanFor = async (issue: IssueDetail, options: StartOptions): P
     sessionId = (await requestPlan({
       identifier: issue.identifier, directory, issueTitle: issue.title, context: prepared.context, scale, repositories: prepared.repositories,
       ...(options.model ? { model: options.model } : {}),
+      ...(options.variant ? { variant: options.variant } : {}),
       ...(!lead && options.existingSession ? { sessionId: options.existingSession } : {}),
       ...(lead ? { lead: leadSession ?? true, leadTitle: `${issue.identifier} ${issue.title}` } : {}),
     })).sessionId;
@@ -174,6 +178,13 @@ export const projectForDirectory = async (directory: string | null): Promise<{ i
     // The host cannot say.
   }
   return null;
+};
+
+/** Whether the repository at `directory` already has a local branch `branch`, even with no worktree on it. */
+export const branchExists = async (directory: string | null, branch: string): Promise<boolean> => {
+  if (!directory?.startsWith('/') || !branch.trim()) return false;
+  const reply = await api(host, 'POST', '/branch-exists', { body: { directory, branch }, name: 'Linear+' });
+  return reply.ok !== false && reply.exists === true;
 };
 
 /**

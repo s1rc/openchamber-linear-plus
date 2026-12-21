@@ -102,6 +102,11 @@ body { font-family: var(--oc-font, system-ui, sans-serif); font-size: 13px; }
 .lin-subheading { color: var(--oc-muted); font-size: 0.78rem; font-weight: 600; }
 /* Settings: an agent and a model select side by side, wrapping on a narrow panel. */
 .lin-field-pair { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; }
+.lin-model-field { display: flex; align-items: flex-start; min-width: 0; }
+.lin-model-choice { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.lin-model-label { font-size: 0.8125rem; font-weight: 500; line-height: 1.45; white-space: nowrap; }
+.lin-model-control { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
+.lin-model-current-value { font-size: 0.875rem; font-weight: 500; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
 
 /* Issue lists. Every list and board sits on the same card; a project's Issues tab is inside its section's card already. */
 .lin-browser { padding: 12px; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 8px); background: var(--oc-elevated); color: var(--oc-elevated-fg, var(--oc-fg)); min-width: 0; }
@@ -131,6 +136,7 @@ body { font-family: var(--oc-font, system-ui, sans-serif); font-size: 13px; }
 .lin-command { box-sizing: border-box; display: flex; flex-direction: column; width: min(620px, 100%); max-height: 78vh; overflow: hidden; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 10px); background: var(--oc-elevated); color: var(--oc-elevated-fg, var(--oc-fg)); box-shadow: 0 18px 48px color-mix(in srgb, var(--oc-bg) 70%, transparent); }
 .lin-command-head { display: flex; padding: 10px 10px 0; }
 .lin-command-count { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 9px; border-radius: 999px; background: var(--oc-muted-surface); color: var(--oc-muted); font-size: 0.82rem; }
+.lin-command-issue { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lin-command-search { all: unset; box-sizing: border-box; flex: none; width: 100%; padding: 16px 14px; color: inherit; font: inherit; font-size: 1rem; }
 .lin-command-search::placeholder { color: var(--oc-muted); }
 .lin-command-search:focus-visible { outline: none; }
@@ -660,9 +666,27 @@ html:has(.lin-status), body:has(.lin-status) { overflow-x: hidden; }
 .lin-block-rows .lin-issue-row[disabled][aria-selected="true"]:hover { background: var(--oc-selection); }
 .lin-block-missing { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 4px 8px; border-bottom: 1px solid var(--oc-border); }
 .lin-block-start { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--oc-border); }
+/* A chat block has no overlay to put a modal in: the review opens in the card below the whole button row. */
+.lin-work-items-inline { order: 1; flex: 1 0 100%; width: 100%; min-width: 0; gap: 10px; }
 
 /* Start build: the options under the card's button, and the same inside the dashboard's dialog. */
 .lin-build { display: flex; flex-direction: column; gap: 8px; }
+.lin-build-items { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 8px); background: var(--oc-elevated); }
+.lin-session-usage { white-space: nowrap; }
+.lin-workflow-runs { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--oc-border); border-radius: var(--oc-radius, 8px); background: var(--oc-muted-surface); }
+.lin-workflow-runs-head { font-weight: 600; color: var(--oc-muted); }
+.lin-workflow-run { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.lin-workflow-run-name { font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lin-workflow-run-state { flex: none; padding: 0 5px; border: 1px solid var(--oc-border); border-radius: 4px; font-size: 0.76em; }
+.lin-workflow-run-state[data-state="failed"], .lin-workflow-run-state[data-state="declined"] { color: var(--oc-error, #f87171); }
+.lin-workflow-run-state[data-state="running"] { color: var(--oc-info, #60a5fa); }
+.lin-workflow-run-state[data-state="waiting"], .lin-workflow-run-state[data-state="awaiting-approval"] { color: var(--oc-warning, #fbbf24); }
+.lin-workflow-run-state[data-state="completed"] { color: var(--oc-success, #4ade80); }
+.lin-build-item-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.lin-build-item-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; }
+.lin-build-item-kind { flex: none; padding: 0 5px; border: 1px solid var(--oc-border); border-radius: 4px; font-size: 0.76em; color: var(--oc-muted); }
+.lin-build-item-title { min-width: 0; overflow-wrap: anywhere; }
+.lin-build-item-repo { flex: 1 0 100%; font-size: 0.78em; overflow-wrap: anywhere; }
 
 /* The first lines of the plan a build starts from. Plain text: the plan is the agent's, so it is never drawn as markup. */
 .lin-build-plan { margin: 0; padding: 8px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--oc-mono, ui-monospace, monospace); font-size: 0.85em; color: var(--oc-muted); background: var(--oc-muted-surface); border-radius: 6px; }
@@ -673,7 +697,7 @@ html:has(.lin-status), body:has(.lin-status) { overflow-x: hidden; }
 .lin-build--fill .lin-build-plan { flex: 1 1 auto; min-height: 120px; }
 
 /* The model for one plan or build (src/shared/model-pick.tsx). */
-.lin-model-pick { display: flex; flex-direction: column; min-width: 0; }
+.lin-model-pick { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; min-width: 0; }
 
 /* The "Move the issue to" row: the switch, and the status it moves to on its right. */
 .lin-move-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }

@@ -3,7 +3,7 @@
 import { toast } from '@openchamber-ext/shared-ui';
 import { useEffect, useState } from 'preact/hooks';
 import { invalidate } from './cache.ts';
-import { findBuildSource, previewPlan, type PlanPreview } from './handoff.ts';
+import { fetchSessionExtras, findBuildSource, previewPlan, type PlanPreview } from './handoff.ts';
 import { planExcerpt, type BuildSource } from './handoff-rules.ts';
 import { host } from './host.ts';
 import { Banner, Button, Spinner, Switch } from './kit.tsx';
@@ -13,10 +13,15 @@ import { ModelPick } from './model-pick.tsx';
 import { MoveRow, useMoveChoice } from './move-row.tsx';
 import { gql } from './linear.ts';
 import { AddPlanButton } from './add-plan-button.tsx';
+import { hasReviewableWorkItems, relationshipLabel, type ExtrasState } from './plan-extras.ts';
 import { ISSUE_DETAIL } from './queries.ts';
-import { startBuildFor, writePlan } from './start-build.ts';
+import { SessionUsage } from './session-usage.tsx';
+import { planAddedToast, startBuildFor, writePlan, type WritePlanOutcome } from './start-build.ts';
 import { openStartedSession } from './start-session.ts';
 import { getStartMoves, getStartState, setStartState } from './storage.ts';
+import { WorkflowRunsSummary } from './workflow-runs.tsx';
+import { WorkItemsDialog } from './work-items-dialog.tsx';
+import { viewerIdNow } from './workspace.ts';
 import { workflowLabel } from './workflow-fit.ts';
 import type { IssueDetail, IssueDetailResult } from './types.ts';
 
@@ -35,9 +40,11 @@ type Props = {
   fill?: boolean;
   /** The exact plan message chosen in the session. */
   planText?: string;
+  /** Inside a chat block: draw the work item review in the card, not as a modal in the block frame. */
+  inline?: boolean;
 };
 
-export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone, fill, planText }: Props) => {
+export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone, fill, planText, inline }: Props) => {
   const [detail, setDetail] = useState<IssueDetail | null>(given ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [allowMove, setAllowMove] = useState(true);
@@ -45,6 +52,8 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
+  const [review, setReview] = useState<{ state: ExtrasState; mode: 'write' | 'build' } | null>(null);
+  const [extras, setExtras] = useState<ExtrasState | null>(null);
   // The plan the build would start from, read when the panel opens, and whether to post it to the issue first.
   const [preview, setPreview] = useState<PlanPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -53,6 +62,7 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
   const [force, setForce] = useState(false);
   const choice = useMoveChoice('build', detail, lastState, allowMove);
   const [model, setModel] = useState('');
+  const [effort, setEffort] = useState('');
   const [acceptBlockers, setAcceptBlockers] = useState(false);
 
   useEffect(() => {
@@ -65,6 +75,12 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
     );
     return () => { live = false; };
   }, [identifier, source.sessionId, planText]);
+
+  useEffect(() => {
+    let live = true;
+    void fetchSessionExtras(source.sessionId).catch(() => null).then((found) => { if (live) setExtras(found); });
+    return () => { live = false; };
+  }, [source.sessionId]);
 
   useEffect(() => {
     let live = true;
@@ -89,15 +105,33 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
 
 
   const blockers = unresolvedBlockers(detail);
+  const proposed = extras?.extras.issues ?? [];
+  const created = extras?.created ?? [];
+  const reviewable = Boolean(extras && hasReviewableWorkItems(extras));
+  const refreshExtras = () => {
+    void fetchSessionExtras(source.sessionId).catch(() => null).then(setExtras);
+  };
+  const closeReview = () => {
+    setReview(null);
+    refreshExtras();
+  };
 
+  const markWritten = (_written: WritePlanOutcome) => {
+    setAdded(true);
+    invalidate('issue');
+  };
   const addOnly = async () => {
     setBusy(true);
     setError(null);
     try {
+      const extras = await fetchSessionExtras(source.sessionId).catch(() => null);
+      if (extras && hasReviewableWorkItems(extras)) {
+        setReview({ state: extras, mode: 'write' });
+        return;
+      }
       const written = await writePlan(detail, source, force, planText);
-      invalidate('issue');
-      await toast(host, 'success', written.document ? `Added a concise plan to ${detail.identifier}, with the full plan in a linked document.` : `Added the plan to ${detail.identifier}.`);
-      setAdded(true);
+      markWritten(written);
+      await toast(host, 'success', `${planAddedToast(detail.identifier, written)}.`);
     } catch (failure) {
       setError(failureText(failure));
     } finally {
@@ -105,11 +139,11 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
     }
   };
 
-  const start = async () => {
+  const startNow = async () => {
     setBusy(true);
     setError(null);
     try {
-      const outcome = await startBuildFor(detail, source, { move: choice.move, post: post && Boolean(preview), force, state: choice.selected, lastState, ...(model ? { model } : {}), ...(planText ? { planText } : {}) });
+      const outcome = await startBuildFor(detail, source, { move: choice.move, post: post && Boolean(preview), force, state: choice.selected, lastState, ...(model ? { model } : {}), ...(effort ? { variant: effort } : {}), ...(planText ? { planText } : {}) });
       if (outcome.moved && outcome.target) void setStartState(detail.team.id, outcome.target.name).catch(() => undefined);
       if (outcome.moveError) await toast(host, 'error', `Build started, but ${detail.identifier} was not moved: ${outcome.moveError}`);
       const text = `${outcome.postedDocument ? 'Added a concise plan and full plan document to the issue and started' : outcome.posted ? 'Added the plan to the issue and started' : 'Started'} a build for ${detail.identifier}${outcome.moved ? ` and moved it to ${outcome.target!.name}` : ''}.`;
@@ -125,11 +159,23 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
     }
   };
 
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    const extras = await fetchSessionExtras(source.sessionId).catch(() => null);
+    if (extras && hasReviewableWorkItems(extras)) {
+      setReview({ state: extras, mode: 'build' });
+      setBusy(false);
+      return;
+    }
+    await startNow();
+  };
+
   return (
     <div class={fill ? 'lin-build lin-build--fill' : 'lin-build'} data-state="options">
       <div class="sui-small">
         Builds from the last reply in <strong>{source.title}</strong>{source.agent ? ` (${source.agent} agent)` : ''}, in {folderName(source.directory)}, {preview?.lead ? 'as a session that lead starts under it' : 'as a new session'}.
-        It uses the build agent from Settings, on the model below.
+        It uses the build agent from Settings, on the model below. <SessionUsage usage={source} />
       </div>
       {previewError && <Banner tone="warning" title="The plan cannot be read yet" body={previewError} />}
       {preview && !preview.isPlan && (
@@ -149,22 +195,55 @@ export const BuildPanel = ({ identifier, source, detail: given, onClose, onDone,
       )}
       {preview?.earlier && <div class="sui-muted sui-small">The last reply in that session is not the plan, so this is the latest reply that was.</div>}
       {preview && <pre class="lin-build-plan">{fill ? preview.plan.trim() : planExcerpt(preview.plan)}</pre>}
+      <WorkflowRunsSummary sessionId={source.sessionId} />
+      {proposed.length > 0 && (reviewable || created.length > 0) && (
+        <div class="lin-build-items">
+          <div class="sui-small">
+            <strong>{reviewable ? `Plan proposes ${proposed.length} work ${proposed.length === 1 ? 'item' : 'items'}` : `${created.length} work ${created.length === 1 ? 'item' : 'items'} created`}</strong>
+          </div>
+          <ul class="lin-build-item-list">
+            {proposed.map((item, index) => (
+              <li key={`${index}:${item.title}`}>
+                <span class="lin-build-item-kind">{relationshipLabel(item.relationship)}</span>
+                <span class="lin-build-item-title">{created[index] ? `${created[index]}: ${item.title}` : item.title}</span>
+                {item.repository && <span class="sui-muted sui-mono lin-build-item-repo">{item.repository}</span>}
+              </li>
+            ))}
+          </ul>
+          {reviewable && <div class="sui-small sui-muted">Starting the build opens their review first: pick their priority and any milestone, then create them and start, or start without creating.</div>}
+        </div>
+      )}
       {error && <Banner tone="error" title="Could not start the build" body={error} />}
-      <BlockerGate blockers={blockers} accepted={acceptBlockers} onChange={setAcceptBlockers} action="Start build anyway" />
-      <Switch
-        label="Add the plan to the issue description first"
-        description={post ? `A plan section at the end of ${detail.identifier}'s description, replaced if one is already there. A long plan becomes a concise summary with a linked full-plan document. Then the build starts.` : undefined}
-        checked={post && Boolean(preview)}
-        disabled={!preview || busy}
-        onChange={setPost}
-      />
-      <MoveRow choice={choice} disabled={busy} />
-      <ModelPick role="build" directory={source.directory} value={model} onChange={setModel} disabled={busy} />
-      <div class="sui-row">
-        <Button label={busy ? 'Starting...' : post && preview ? 'Write Plan and Build' : 'Start Build'} size="sm" disabled={busy || !preview || (!preview.isPlan && !force) || (blockers.length > 0 && !acceptBlockers)} onClick={() => { void start(); }} />
-        <Button label={added ? 'Plan Written' : 'Write Plan'} variant="outline" size="sm" disabled={busy || !preview || (!preview.isPlan && !force)} onClick={() => { void addOnly(); }} />
-        <Button label="Cancel" variant="ghost" size="sm" disabled={busy} onClick={onClose} />
-      </div>
+      {!(inline && review) && (
+        <>
+          <BlockerGate blockers={blockers} accepted={acceptBlockers} onChange={setAcceptBlockers} action="Start build anyway" />
+          <Switch
+            label="Add the plan to the issue description first"
+            description={post ? `A plan section at the end of ${detail.identifier}'s description, replaced if one is already there. A long plan becomes a concise summary with a linked full-plan document. Then the build starts.` : undefined}
+            checked={post && Boolean(preview)}
+            disabled={!preview || busy}
+            onChange={setPost}
+          />
+          <MoveRow choice={choice} disabled={busy} />
+          <ModelPick role="build" directory={source.directory} value={model} onChange={setModel} effort={effort} onEffortChange={setEffort} disabled={busy} />
+          <div class="sui-row">
+            <Button label={reviewable ? `Review ${proposed.length} Work ${proposed.length === 1 ? 'Item' : 'Items'} and Build` : busy ? 'Starting...' : post && preview ? 'Write Plan and Build' : 'Start Build'} size="sm" disabled={busy || !preview || (!preview.isPlan && !force) || (blockers.length > 0 && !acceptBlockers)} onClick={() => { void start(); }} />
+            <Button label={added ? 'Plan Written' : 'Write Plan'} variant="outline" size="sm" disabled={busy || !preview || (!preview.isPlan && !force)} onClick={() => { void addOnly(); }} />
+            <Button label="Cancel" variant="ghost" size="sm" disabled={busy} onClick={onClose} />
+          </div>
+        </>
+      )}
+      {review && (
+        <WorkItemsDialog
+          state={review.state}
+          viewerId={viewerIdNow()}
+          inline={inline}
+          {...(review.mode === 'write'
+            ? { combined: { source, force, planText, onWritten: markWritten }, onCreated: closeReview }
+            : { buildGate: { onContinue: () => { void startNow(); }, onSkip: () => { void startNow(); } } })}
+          onClose={closeReview}
+        />
+      )}
     </div>
   );
 };
@@ -188,18 +267,20 @@ export const PLAN_FIRST = 'Plan first: click Plan to start a planning session fo
  * Write Plan and Build for an issue, after Plan. With no planning session yet they show disabled, and hovering says
  * to plan first; while the session is still looked for they show disabled with no hint.
  */
-export const PlanActions = ({ identifier, source, size, onBuild, building }: {
+export const PlanActions = ({ identifier, source, size, onBuild, building, inline }: {
   identifier: string;
   source: BuildSource | null | undefined;
   size: 'xs' | 'sm';
   onBuild: () => void;
   /** The build panel is open: Build is pressed. */
   building?: boolean;
+  /** Inside a chat block: reviews open in the card, not as overlays in the block frame. */
+  inline?: boolean;
 }) => {
   if (source) {
     return (
       <>
-        <AddPlanButton identifier={identifier} source={source} size={size} />
+        <AddPlanButton identifier={identifier} source={source} size={size} inline={inline} />
         <Button label="Build" variant="outline" size={size} disabled={building} onClick={onBuild} />
       </>
     );

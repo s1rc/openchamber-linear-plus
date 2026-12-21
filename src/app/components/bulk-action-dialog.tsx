@@ -501,8 +501,14 @@ export const BulkActionDialog = ({ issues, viewerId, initialAction = null, onClo
 
   return (
     <div class="lin-modal-backdrop lin-command-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-      <div ref={panel} class="lin-command" role="dialog" aria-modal="true" aria-label={`Actions for ${issues.length} ${issues.length === 1 ? 'issue' : 'issues'}`}>
-        <div class="lin-command-head"><span class="lin-command-count">{issues.length} {issues.length === 1 ? 'issue' : 'issues'}</span></div>
+      <div ref={panel} class="lin-command" role="dialog" aria-modal="true" aria-label={`Actions for ${issues.length === 1 ? `${issues[0]!.identifier} ${issues[0]!.title}` : `${issues.length} issues`}`}>
+        <div class="lin-command-head">
+          {issues.length === 1 ? (
+            <span class="lin-command-count lin-command-issue" title={`${issues[0]!.identifier} · ${issues[0]!.title}`}>{issues[0]!.identifier} · {issues[0]!.title}</span>
+          ) : (
+            <span class="lin-command-count">{issues.length} issues</span>
+          )}
+        </div>
         {actionId !== 'customer' && actionId !== 'delete' && (
           <input
             ref={search}

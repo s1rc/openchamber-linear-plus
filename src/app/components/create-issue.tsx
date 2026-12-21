@@ -17,7 +17,7 @@ import { useOpenCycles, useTeamPeople } from '../../shared/team-data.ts';
 import type { IssueRow, Label } from '../../shared/types.ts';
 import { useWorkspace } from '../../shared/workspace.ts';
 import { createIssue, writeErrorText } from '../../shared/writes.ts';
-import { Modal } from './modal.tsx';
+import { Modal } from '../../shared/modal.tsx';
 import { LabelPicker } from './property-editors.tsx';
 
 const NONE = '__none__';

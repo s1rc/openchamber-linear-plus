@@ -70,6 +70,17 @@ describe('coordinator parent worktree', () => {
     expect(state).toMatchObject({ ready: true, directory: worktree, projectId: 'p-argo' });
   });
 
+  test('a parent worktree whose branch was switched to an MR branch still counts, and is not created again', async () => {
+    const { actual, sessions } = deps({
+      listWorktrees: async () => [{ branch: 'nil-936-document-promotion-process', directory: worktree, status: 'ready' }],
+    });
+    const state = await coordinatorParentWorktree(parent, repo, source({ directory: worktree, inWorktree: true }), actual);
+    expect(state).toMatchObject({ ready: true, directory: worktree, projectId: 'p-argo' });
+    const result = await createCoordinatorParentWorktree(parent, repo, source({ directory: worktree, inWorktree: true }), actual);
+    expect(result).toMatchObject({ ready: true, directory: worktree, created: false });
+    expect(sessions).toEqual([]);
+  });
+
   test('a plan session in another issue\'s worktree does not become the parent worktree', async () => {
     const usWorktree = '/Users/Matt/.local/share/opencode/worktree/abc/inf-4325-adopt-influencer-production-us-east-1-in-argo';
     const auParent = {

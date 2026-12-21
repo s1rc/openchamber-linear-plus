@@ -84,9 +84,9 @@ export const dismissHandoff = async (id: string): Promise<boolean> =>
 export type BuildStarted = { sessionId: string; directory: string };
 
 /** Asks the service to start the build. Throws with the service's own words when it cannot. */
-export const requestBuild = async (input: { source: Pick<BuildSource, 'sessionId' | 'directory' | 'title'>; identifier: string; issueTitle: string; force?: boolean; model?: string; planText?: string }): Promise<BuildStarted> => {
+export const requestBuild = async (input: { source: Pick<BuildSource, 'sessionId' | 'directory' | 'title'>; identifier: string; issueTitle: string; force?: boolean; model?: string; variant?: string; planText?: string }): Promise<BuildStarted> => {
   const reply = await api(host, 'POST', '/handoff', {
-    body: { sessionId: input.source.sessionId, sessionDirectory: input.source.directory, sessionTitle: input.source.title, identifier: input.identifier, issueTitle: input.issueTitle, ...(input.force ? { force: true } : {}), ...(input.model ? { model: input.model } : {}), ...(input.planText ? { planText: input.planText } : {}) },
+    body: { sessionId: input.source.sessionId, sessionDirectory: input.source.directory, sessionTitle: input.source.title, identifier: input.identifier, issueTitle: input.issueTitle, ...(input.force ? { force: true } : {}), ...(input.model ? { model: input.model } : {}), ...(input.variant ? { variant: input.variant } : {}), ...(input.planText ? { planText: input.planText } : {}) },
     name: 'Linear+',
   });
   if (reply.ok === false || typeof reply.sessionId !== 'string') throw new Error(reply.error ?? 'The Linear+ service did not start the build.');
@@ -116,9 +116,9 @@ export const previewPlan = async (input: { source: Pick<BuildSource, 'sessionId'
  * Asks the service to start the plan session in a folder with the plan agent and model from Settings, or `model` for this one.
  * `lead`: the plan goes to a lead session instead, the one named (made with the worktree) or a new one for `true`.
  */
-export const requestPlan = async (input: { identifier: string; directory: string; issueTitle: string; context: string; repositories?: { name: string; confirmed: boolean }[]; model?: string; scale?: string; lead?: string | true; leadTitle?: string; sessionId?: string }): Promise<BuildStarted> => {
-  const { model, ...rest } = input;
-  const reply = await api(host, 'POST', '/plan', { body: model ? { ...rest, model } : rest, name: 'Linear+' });
+export const requestPlan = async (input: { identifier: string; directory: string; issueTitle: string; context: string; repositories?: { name: string; confirmed: boolean }[]; model?: string; variant?: string; scale?: string; lead?: string | true; leadTitle?: string; sessionId?: string }): Promise<BuildStarted> => {
+  const { model, variant, ...rest } = input;
+  const reply = await api(host, 'POST', '/plan', { body: { ...rest, ...(model ? { model } : {}), ...(variant ? { variant } : {}) }, name: 'Linear+' });
   if (reply.ok === false || typeof reply.sessionId !== 'string') throw new Error(reply.error ?? 'The Linear+ service did not start the plan.');
   return { sessionId: reply.sessionId, directory: typeof reply.directory === 'string' ? reply.directory : input.directory };
 };

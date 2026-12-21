@@ -11,6 +11,7 @@ import { readChoices, type Choices } from './choices.ts';
 import { createStore, listDir, readText } from './store.ts';
 import { setWorktreeTitle } from './worktree-title.ts';
 import { readGitRemote } from './git-remote.ts';
+import { localBranchExists } from './git-branch.ts';
 
 const token = process.env.OPENCHAMBER_SERVICE_TOKEN;
 const dataDir = process.env.OPENCHAMBER_SERVICE_DATA_DIR || path.join(os.homedir(), '.openchamber-linear');
@@ -48,6 +49,7 @@ const app = createApp({
   gqlFor: (key) => createGql(key),
   titleWorktree: setWorktreeTitle,
   readRemote: readGitRemote,
+  branchExists: localBranchExists,
   log: (line) => { console.error(`[linear] ${line}`); },
 });
 

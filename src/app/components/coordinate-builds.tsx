@@ -17,8 +17,9 @@ import type { CoordinatorMode } from '../../service/handoff.ts';
 import type { CoordinationScope, CoordinationTree } from '../../shared/coordination-tree.ts';
 import type { BuildSource } from '../../shared/handoff-rules.ts';
 import type { IssueDetail } from '../../shared/types.ts';
+import { WorkflowRunsSummary } from '../../shared/workflow-runs.tsx';
 import { workflowLabel } from '../../shared/workflow-fit.ts';
-import { Modal } from './modal.tsx';
+import { Modal } from '../../shared/modal.tsx';
 
 export const useCoordination = (identifier: string, enabled: boolean, scope?: CoordinationScope): CoordinationState | null => {
   const [state, setState] = useState<CoordinationState | null>(null);
@@ -379,6 +380,7 @@ export const CoordinateBuildsDialog = ({ parent, directory, source, onClose, onO
                   {!reading && presentation.message && <div class={`sui-small ${presentation.tone === 'error' ? 'lin-planning-error' : 'sui-muted'}`}>{presentation.message}</div>}
                   {child.notice && <div class="sui-small sui-muted">{child.notice}</div>}
                   {child.planSessionId && <button type="button" class="lin-link sui-small" onClick={() => { void host.openSession(child.planSessionId); }}>Open plan session</button>}
+                  {child.buildSessionId && <WorkflowRunsSummary sessionId={child.buildSessionId} />}
                   {(child.changes ?? []).map((change) => (
                     <button type="button" class="lin-link sui-small" key={change.url} onClick={() => { void host.openUrl(change.url); }}>
                       {change.title}{change.status ? ` (${change.status})` : ''}

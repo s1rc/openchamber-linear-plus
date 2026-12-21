@@ -40,6 +40,7 @@ export type CoordinatorWorktreeDeps = {
 
 const trimSlash = (value: string): string => value.replace(/\/+$/, '');
 const branchKey = (value: string): string => value.trim().replace(/^refs\/heads\//i, '').toLowerCase();
+const directoryLeaf = (value: string): string => trimSlash(value).split('/').filter(Boolean).pop() ?? '';
 
 /** The plan or build source only when it already runs in the parent worktree, not the main checkout. */
 export const sourceForWorktree = (source: BuildSource | null | undefined, directory: string | null | undefined): BuildSource | null =>
@@ -100,9 +101,12 @@ export const coordinatorParentWorktree = async (
     if (source?.inWorktree && source.directory.startsWith('/')) {
       const sourceDirectory = trimSlash(source.directory);
       const listed = worktrees.find((worktree) => trimSlash(worktree.directory) === sourceDirectory);
+      // The worktree directory is named for the parent issue's branch when the worktree is made. A build may later
+      // switch that worktree to its MR branch, so the directory still decides it is the parent's worktree.
+      const namedForParent = branchKey(directoryLeaf(sourceDirectory)) === branchKey(branch);
       const sourceOnBranch = listed
-        ? listed.status === 'ready' && branchKey(listed.branch) === branchKey(branch)
-        : branchKey(sourceDirectory.split('/').filter(Boolean).pop() ?? '') === branchKey(branch);
+        ? listed.status === 'ready' && (branchKey(listed.branch) === branchKey(branch) || namedForParent)
+        : namedForParent;
       if (sourceOnBranch) {
         const sourceProject = await actual.projectForDirectory(sourceDirectory).catch(() => null);
         if (sourceProject?.id === project.id) {

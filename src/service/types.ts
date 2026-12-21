@@ -16,10 +16,14 @@ export type MappingConfig = {
   buildAgent?: string;
   /** `provider/model` for the build session, empty for the host's default. */
   buildModel?: string;
+  /** Effort level for the build session, empty for the model's default. */
+  buildEffort?: string;
   /** The agent Start plan starts, empty for `plan`. */
   planAgent?: string;
   /** `provider/model` for the plan session, empty for the host's default. */
   planModel?: string;
+  /** Effort level for the plan session, empty for the model's default. */
+  planEffort?: string;
   /** Start build adds the plan to the issue's description first. Empty follows the setting for every folder. */
   postPlan?: boolean;
   /** What the build does after the code is written: the merge request and AI review. Empty follows the setting for every folder. */
@@ -38,7 +42,7 @@ export type ReviewMode = 'off' | 'mr' | 'auto';
 
 /** Settings for every folder: the plan and build agent and model, the build's last steps, finish comments; a folder's own value wins over these. */
 export type AgentDefaults = {
-  planAgent?: string; planModel?: string; buildAgent?: string; buildModel?: string;
+  planAgent?: string; planModel?: string; planEffort?: string; buildAgent?: string; buildModel?: string; buildEffort?: string;
   reviewMode?: 'mr' | 'auto'; aiReviewers?: string; finishComments?: 'draft'; postPlan?: true;
 };
 

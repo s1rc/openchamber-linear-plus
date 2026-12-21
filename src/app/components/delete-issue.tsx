@@ -6,7 +6,7 @@ import { host } from '../../shared/host.ts';
 import { Button } from '../../shared/kit.tsx';
 import type { IssueRow } from '../../shared/types.ts';
 import { deleteIssue, writeErrorText } from '../../shared/writes.ts';
-import { Modal } from './modal.tsx';
+import { Modal } from '../../shared/modal.tsx';
 
 type Props = { issue: Pick<IssueRow, 'id' | 'identifier' | 'title'>; onClose: () => void; onDeleted: () => void };
 

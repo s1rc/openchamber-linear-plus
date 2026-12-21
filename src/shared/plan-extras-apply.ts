@@ -6,21 +6,37 @@ import { estimateLabel } from './format.ts';
 import { reportExtras } from './handoff.ts';
 import { teamScale } from './moves.ts';
 import { extraDescription, snapEstimate, type ExtrasState } from './plan-extras.ts';
-import { ISSUE_DETAIL, ISSUE_RELATION_CREATE } from './queries.ts';
+import { ISSUE_DETAIL, ISSUE_RELATION_CREATE, VIEWER } from './queries.ts';
 import { getAssignToMe } from './storage.ts';
-import type { IssueDetailResult } from './types.ts';
+import type { IssueDetailResult, ViewerResult } from './types.ts';
 import { createIssue, updateIssue, writeErrorText } from './writes.ts';
 
 export type ExtrasOutcome = { state: ExtrasState; label: (value: number) => string };
+export type EstimateOnlyOutcome = { estimateSet: number | null; label: (value: number) => string } | null;
 
 const running = new Set<string>();
 
 /**
- * Claims the extras and writes them: the planned issue's estimate when it has none, then each reviewed work item in the
- * same team and project, with its chosen parent or dependency relation, assigned to you when Settings says so. Null when another frame has the claim
- * or the service is gone. Never throws: a failure is recorded with what was written before it.
+ * Sets the planned issue's estimate without touching its work items, for Write Plan Only. An estimate someone set by
+ * hand or a team without estimates is left alone. Null when there is no estimate to set.
  */
-export const applyPlanExtras = async (pending: ExtrasState, viewerId: string | null): Promise<ExtrasOutcome | null> => {
+export const applyEstimateOnly = async (identifier: string, estimate: number | null): Promise<EstimateOnlyOutcome> => {
+  if (estimate === null) return null;
+  const issue = (await gql<IssueDetailResult>(ISSUE_DETAIL, { id: identifier })).issue;
+  const label = (value: number) => estimateLabel(value, issue.team.issueEstimationType) ?? String(value);
+  const value = issue.estimate === null ? snapEstimate(estimate, teamScale(issue.team)) : null;
+  if (value === null) return { estimateSet: null, label };
+  await updateIssue(issue, { input: { estimate: value }, patch: { estimate: value } });
+  return { estimateSet: value, label };
+};
+
+/**
+ * Claims the extras and writes them: the planned issue's estimate when it has none, then each reviewed work item in the
+ * same team and project, with its chosen parent or dependency relation, assigned to you when Settings says so. A chosen
+ * priority and project milestone are put on each issue created. Null when another frame has the claim or the service is
+ * gone. Never throws: a failure is recorded with what was written before it.
+ */
+export const applyPlanExtras = async (pending: ExtrasState, viewerId: string | null, options: { projectMilestoneId?: string | null; priority?: number | null } = {}): Promise<ExtrasOutcome | null> => {
   if (running.has(pending.sessionId)) return null;
   running.add(pending.sessionId);
   try {
@@ -46,7 +62,9 @@ export const applyPlanExtras = async (pending: ExtrasState, viewerId: string | n
         }
         estimateDone = true;
       }
-      const assignee = viewerId && (await getAssignToMe().catch(() => false)) ? viewerId : null;
+      // A chat block has no workspace loaded: read the viewer once when assigning new issues is on.
+      const assignToMe = await getAssignToMe().catch(() => false);
+      const assignee = assignToMe ? viewerId ?? (await gql<ViewerResult>(VIEWER).catch(() => null))?.viewer.id ?? null : null;
       for (const extra of claimed.extras.issues.slice(created.length)) {
         const estimate = snapEstimate(extra.estimate, scale);
         const made = await createIssue({
@@ -55,6 +73,8 @@ export const applyPlanExtras = async (pending: ExtrasState, viewerId: string | n
           description: extraDescription(extra, issue.identifier, claimed.sessionTitle),
           ...(initialState ? { stateId: initialState.id } : {}),
           ...(issue.project ? { projectId: issue.project.id } : {}),
+          ...(issue.project && options.projectMilestoneId ? { projectMilestoneId: options.projectMilestoneId } : {}),
+          ...(typeof options.priority === 'number' ? { priority: options.priority } : {}),
           ...(extra.relationship === 'child' ? { parentId: issue.id } : {}),
           ...(estimate !== null ? { estimate } : {}),
           ...(assignee ? { assigneeId: assignee } : {}),

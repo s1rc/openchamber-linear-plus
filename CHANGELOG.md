@@ -2,6 +2,30 @@
 
 What changed in each Linear+ release. The newest is first. The release workflow uses a version's section as the notes of its GitHub release.
 
+## 1.4.6 (2026-12-21)
+
+### Added
+
+- OpenChamber 2.11.1 integration: plan and build notifications for ready plans, finished turns, permission requests, questions and errors; live Workflow run summaries in the Plan & Build card, build panel and coordinator dialog; and session context and token usage in the Plan & Build card and build panel.
+- **Choose in OpenChamber** opens OpenChamber's live model picker for agent settings and one-off plan/build starts, so newly available provider models can be selected. Plan effort and Build effort selectors pass OpenCode model variants for every folder or a single start.
+- Linear+ offers a tinted icon pack to OpenChamber's Lead symbol picker.
+- **Mark as** supports Parent of and Sub-issue of, with Related and Recent suggestions in issue pickers. Right-clicking a sub-issue opens its own menu.
+- Write Plan and Start build share a Work Items review with priority and project milestone choices, **Write Plan Only**, and **Create Work Items and Start Build**. Builds check for and run the CodeRabbit CLI locally when it is installed and signed in.
+- Plan and build prompts name the target repository, and non-final merge requests use `Refs KEY` or `Part of KEY` instead of closing the issue.
+- Start plan and Start session detect stale branches and choose the next free suffixed branch.
+- Cmd+K and Command property shortcuts work while viewing an issue directly.
+
+### Changed
+
+- Linear+ now requires OpenChamber 2.11.1 or later and declares the `notify` and `workflows` capabilities and additional session events.
+- Settings shows the current model and effort controls without a static model dropdown.
+- The Plan & Build card starts with its repository and related-plan details collapsed.
+
+### Fixed
+
+- Agent and model settings save even when only one of the agent or model fields is set.
+- Issue details and menus keep completed dependencies under Related, preserve selected-issue command shortcuts, and keep sub-issue actions scoped to the sub-issue.
+
 ## 1.4.5 (2026-12-17)
 
 ### Fixed

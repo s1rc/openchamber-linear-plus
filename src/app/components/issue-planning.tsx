@@ -12,6 +12,7 @@ import {
   repositoryName, type ScopePreference, type ScopedRepository,
 } from '../../shared/planning-scope.ts';
 import { getScopePreference, setScopePreference } from '../../shared/storage.ts';
+import { usageDetail, usageSummary } from '../../shared/session-usage.tsx';
 import { workflowLabel } from '../../shared/workflow-fit.ts';
 import { LinearPlusGlyph } from '../../shared/glyphs.tsx';
 import { coordinationLabel, coordinationTone, loadRegisteredProjects, matchRegisteredProject } from '../../shared/coordinated-builds.ts';
@@ -19,7 +20,8 @@ import { useCoordination, useCoordinator } from './coordinate-builds.tsx';
 import { syncCoordinatorPlans } from '../../shared/coordinate-session.ts';
 import { usePlanExtras } from '../../shared/plan-extras-runner.tsx';
 import { useWorkspace } from '../../shared/workspace.ts';
-import { WorkItemsDialog } from './work-items.tsx';
+import { WorkItemsDialog } from '../../shared/work-items-dialog.tsx';
+import { WorkflowRunsSummary } from '../../shared/workflow-runs.tsx';
 import { CLAIM_STALE_MS, type ExtrasState } from '../../shared/plan-extras.ts';
 import type { IssueDetail } from '../../shared/types.ts';
 
@@ -146,6 +148,7 @@ export const IssuePlanning = ({ issue, source, onPlan, onCoordinate, onOpenIssue
         <h2 class="lin-activity-title">Plan &amp; Build</h2>
         <Chip>{status}</Chip>
         {planPreview.data?.workflow && <span title={planPreview.data.workflow.reason}><Chip>{workflowLabel(planPreview.data.workflow)}</Chip></span>}
+        {source && usageSummary(source) && <span title={usageDetail(source)}><Chip>{usageSummary(source)}</Chip></span>}
         {(coordination || coordinator) && buildLabel && <span title={buildLabel}><Chip class={buildTone === 'primary' ? undefined : `lin-tone-chip--${buildTone}`}>{buildLabel}</Chip></span>}
         <span class="sui-grow" />
         {workItems.length > 0 && <Button label={workItems[0]!.state === 'failed' ? 'Retry Work Items' : `Review ${workItems[0]!.extras.issues.length} Work Items`} variant="outline" size="xs" onClick={() => setReviewing(workItems[0]!)} />}
@@ -252,6 +255,7 @@ export const IssuePlanning = ({ issue, source, onPlan, onCoordinate, onOpenIssue
           </div>
         </details>
       )}
+      {source && <WorkflowRunsSummary sessionId={source.sessionId} />}
       {reviewing && <WorkItemsDialog state={reviewing} viewerId={viewerId} onClose={() => setReviewing(null)} onCreated={() => { setReviewing(null); extras.refresh(); }} />}
     </section>
   );

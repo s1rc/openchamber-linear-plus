@@ -7,7 +7,8 @@ export type Choices = Lists & { current?: { plan: CurrentChoice; build: CurrentC
 
 const isCurrent = (value: unknown): value is CurrentChoice =>
   typeof value === 'object' && value !== null && typeof (value as CurrentChoice).agent === 'string'
-  && ((value as CurrentChoice).model === undefined || typeof (value as CurrentChoice).model === 'string');
+  && ((value as CurrentChoice).model === undefined || typeof (value as CurrentChoice).model === 'string')
+  && ((value as CurrentChoice).variant === undefined || typeof (value as CurrentChoice).variant === 'string');
 
 const isChoice = (value: unknown): value is Choice => typeof value === 'object' && value !== null && typeof (value as Choice).id === 'string' && typeof (value as Choice).label === 'string';
 
@@ -40,3 +41,28 @@ export const currentModelLabel = (choices: Choices, role: 'plan' | 'build'): str
   const fallback = choices.defaultModel ? choices.models.find((m) => m.id === choices.defaultModel)?.label ?? choices.defaultModel : null;
   return fallback ? `${fallback} (default)` : 'the default model';
 };
+
+/** Effort levels OpenCode models commonly offer as variants. Empty means the OpenChamber default for that model. */
+export const EFFORT_LEVELS: readonly Choice[] = [
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'xhigh', label: 'Extra high' },
+  { id: 'max', label: 'Max' },
+];
+
+export const effortLabel = (id: string | undefined): string => {
+  const value = id?.trim();
+  if (!value) return 'Default';
+  return EFFORT_LEVELS.find((choice) => choice.id === value.toLowerCase())?.label ?? value;
+};
+
+/** Options for an effort select: the inherited/default choice first, the known levels, then an unknown saved value. */
+export const effortOptions = (saved: string | undefined, defaultLabel: string): Choice[] => {
+  const list: Choice[] = [{ id: DEFAULT_ID, label: defaultLabel }, ...EFFORT_LEVELS];
+  const value = saved?.trim();
+  return value && !EFFORT_LEVELS.some((choice) => choice.id === value.toLowerCase()) ? [...list, { id: value, label: value, hint: 'saved' }] : list;
+};
+
+/** The effort a start would use with nothing picked: the one set in Settings, or the model's default. */
+export const currentEffortLabel = (choices: Choices, role: 'plan' | 'build'): string => effortLabel(choices.current?.[role].variant);

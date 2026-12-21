@@ -1,6 +1,6 @@
 {
   "name": "linear-dashboard",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "private": true,
   "type": "module",
   "scripts": {
@@ -16,7 +16,7 @@
   "openchamber": {
     "apiVersion": 1,
     "engines": {
-      "openchamber": ">=2.7.0"
+      "openchamber": ">=2.11.1"
     },
     "id": "linear-dashboard",
     "name": "Linear+",
@@ -40,7 +40,12 @@
         "prompt",
         "sessions",
         "files",
-        "model"
+        "model",
+        "workflows",
+        "notify"
+      ],
+      "iconPacks": [
+        "lead-icons/icon-pack.json"
       ],
       "origins": [
         "https://uploads.linear.app",
@@ -68,7 +73,10 @@
         "events": [
           "session-created",
           "turn-started",
-          "turn-finished"
+          "turn-finished",
+          "turn-failed",
+          "permission-asked",
+          "question-asked"
         ],
         "content": true
       },
@@ -180,7 +188,7 @@
   },
   "dependencies": {
     "@openchamber-ext/shared-ui": "../shared-ui",
-    "@openchamber/sdk": "2.7.0",
+    "@openchamber/sdk": "2.11.1",
     "dompurify": "^3.4.17",
     "markdown-it": "14.3.3",
     "marked": "^18.1.3",

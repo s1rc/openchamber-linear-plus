@@ -33,7 +33,7 @@ export const hostEnv: DetectEnv = {
 };
 
 /** What Settings can change on a saved mapping. */
-export type MappingPatch = Partial<Pick<Mapping, 'finishComments' | 'finishSet' | 'buildAgent' | 'buildModel' | 'planAgent' | 'planModel' | 'postPlan' | 'reviewMode' | 'aiReviewers'>>;
+export type MappingPatch = Partial<Pick<Mapping, 'finishComments' | 'finishSet' | 'buildAgent' | 'buildModel' | 'buildEffort' | 'planAgent' | 'planModel' | 'planEffort' | 'postPlan' | 'reviewMode' | 'aiReviewers'>>;
 
 export type DetectionState = {
   place: Place | null;
