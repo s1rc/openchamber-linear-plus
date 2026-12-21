@@ -20,4 +20,4 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Check the OpenChamber package
-        run: bunx --package @openchamber/sdk@2.7.0 openchamber-guest-check
+        run: bunx --package @openchamber/sdk@2.11.1 openchamber-guest-check

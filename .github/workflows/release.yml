@@ -22,7 +22,7 @@ jobs:
         run: test "$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME#v}"
 
       - name: Check the OpenChamber package
-        run: bunx --package @openchamber/sdk@2.7.0 openchamber-guest-check
+        run: bunx --package @openchamber/sdk@2.11.1 openchamber-guest-check
 
       - name: Create the GitHub release
         env:
